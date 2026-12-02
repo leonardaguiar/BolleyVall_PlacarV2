@@ -1,8 +1,40 @@
+# Documentação local (CLAUDE.md, AGENTS.md etc.)
 *.md
+
+# Dependências e builds
 node_modules/
 .next/
 out/
+build/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Segredos e configurações locais
 .env*
 !.env.example
+*.pem
+*.key
+.claude/settings.local.json
+
+# Replit e pacotes de publicação
 *.replit
+.replit
 releases/
+*.zip
+
+# Backups e testes locais
+_backup*/
+_teste-local/
+
+# Logs
+*.log
+npm-debug.log*
+log-*.txt
+
+# Sistema operacional e editores
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
