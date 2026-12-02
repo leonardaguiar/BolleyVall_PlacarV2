@@ -17,9 +17,7 @@ next-env.d.ts
 *.key
 .claude/settings.local.json
 
-# Replit e pacotes de publicação
-*.replit
-.replit
+# Pacotes de publicação (o .replit vai para o Git de propósito)
 releases/
 *.zip
 
