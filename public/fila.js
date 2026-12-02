@@ -21,6 +21,9 @@ const Fila = (function () {
   let linhasDoSorteio = [];    // lista pura do sorteio (para copiar/PDF depois de recarregar)
   let formularioDoSorteio = null;   // o que foi preenchido na tela no momento do sorteio
   let filaObserver = null;
+  let modoSalaCompartilhada = false;
+  let acaoCompartilhadaAtual = 'state.update';
+  const TEXTO_REGRAS_DUPLA_MODELO2 = 'A fila do acompanhamento coloca primeiro quem está há mais tempo sem jogar e escolhe o parceiro priorizando duplas inéditas, equilíbrio de níveis e quem jogou menos.';
   const TIPO_FORMATO = ['trio-rotativo','trio-rotativo-modelo2','trio-fixo','dupla-dinamica','dupla-dinamica-modelo2','dupla-fixa','dupla-rodadas'];
 
   const $ = id => document.getElementById(id);
@@ -74,6 +77,34 @@ const Fila = (function () {
     return normalizarParticipantes().filter(p=>!ausentes.has(chavePessoa(p.n)));
   }
 
+  // ---------- "Vencedor permanece por mais uma partida" ----------
+  // Configuração única da competição, guardada em plano.configuracao.vencedorPermanece e
+  // alterável a qualquer momento no cartão da quadra. Planos antigos (sem o campo) contam como ligado.
+  // Os campos "permanencia" das fases (rotativo/modelo2) ficam só por compatibilidade com o link; a regra não os lê.
+  function opcaoVencedorPermanece(){
+    return plano?.configuracao?.vencedorPermanece !== false;
+  }
+
+  // trio rotativo (Modelo 1 ou 2) com exatamente 6 pessoas disponíveis: o vencedor sempre sai
+  function permanenciaBloqueadaPorSeis(){
+    const fase=faseAtual(), dados=dadosDaFase();
+    const trioRotativo=fase?.modelo2 ? fase.modelo2.tamanho===3 : !!dados?.rotativo;
+    return trioRotativo && ativos().length===6;
+  }
+
+  // regra aplicada a cada encerramento de partida
+  function vencedorPermanece(){
+    return opcaoVencedorPermanece() && !permanenciaBloqueadaPorSeis();
+  }
+
+  function alterarVencedorPermanece(marcado){
+    if(!plano?.configuracao) return;
+    plano.configuracao.vencedorPermanece=!!marcado;
+    finalizarAcao();
+    // o link "Compartilhar sorteio" passa a levar o valor atual
+    if(!modoSalaCompartilhada && typeof Compartilhar!=='undefined') Compartilhar.prepararLink();
+  }
+
   function obterStats(nome){
     const chave=chavePessoa(nome), gestao=estado.gestao;
     if(!gestao.stats[chave]) gestao.stats[chave]={espera:0,partidas:0};
@@ -85,6 +116,15 @@ const Fila = (function () {
     if(!Array.isArray(estado.gestao.ausentes)) estado.gestao.ausentes=[];
     if(!estado.gestao.stats||typeof estado.gestao.stats!=='object') estado.gestao.stats={};
     normalizarParticipantes().forEach(p=>obterStats(p.n));
+  }
+
+  function normalizarTrocaFormatoCompartilhada(){
+    if(!modoSalaCompartilhada||!estado?.gestao) return;
+    const fase=faseAtual(),pendente=fase?.mudancaFormatoPendente;
+    if(!estado.gestao.mudancaFormatoPendente&&fase?.modelo2&&pendente&&typeof pendente==='object'){
+      estado.gestao.mudancaFormatoPendente=pendente.tamanho===3?'trios':'duplas';
+      delete fase.mudancaFormatoPendente;
+    }
   }
 
   function criarEsperaRotativa(config,quadra,times){
@@ -155,6 +195,7 @@ const Fila = (function () {
   }
 
   function salvar() {
+    if (modoSalaCompartilhada) return;
     try {
       ArmazenamentoLocal.setItem(CHAVE_STORAGE, JSON.stringify({
         plano: plano,
@@ -172,6 +213,7 @@ const Fila = (function () {
 
   // ---------- desfazer ----------
   function guardarParaDesfazer() {
+    if (!Array.isArray(estado.desfazer)) estado.desfazer = [];
     estado.desfazer.push(JSON.stringify({
       faseAtual: estado.faseAtual,
       fases: estado.fases,
@@ -183,20 +225,29 @@ const Fila = (function () {
   }
 
   function desfazerUltimaAcao() {
+    if (!Array.isArray(estado?.desfazer)) estado.desfazer = [];
     const anterior = estado.desfazer.pop();
     if (!anterior) return;
     const dados = JSON.parse(anterior);
+    const opcaoAtual = opcaoVencedorPermanece();   // é uma configuração, não faz parte do que se desfaz
     estado.faseAtual = dados.faseAtual;
     estado.fases = dados.fases;
     estado.historico = dados.historico;
     if(dados.gestao) estado.gestao=dados.gestao;
     if(dados.plano) plano=dados.plano;
+    if(plano.configuracao) plano.configuracao.vencedorPermanece = opcaoAtual;
     finalizarAcao();
   }
 
   function finalizarAcao() {
     salvar();
     renderizar();
+    if (modoSalaCompartilhada) {
+      document.dispatchEvent(new CustomEvent('fila-snapshot-atualizado', {
+        detail: { plano: structuredClone(plano), estado: structuredClone(estado), actionType: acaoCompartilhadaAtual }
+      }));
+      acaoCompartilhadaAtual = 'state.update';
+    }
   }
 
   // ---------- regras da fila ----------
@@ -333,6 +384,14 @@ const Fila = (function () {
 
   function assinaturaEquipe(time){return (time||[]).map(chavePessoa).sort().join('|');}
 
+  function normalizarUsadasPorFormato(modelo){
+    if(!modelo.usadasPorFormato||typeof modelo.usadasPorFormato!=='object') modelo.usadasPorFormato={};
+    const chave=String(modelo.tamanho);
+    if(!Array.isArray(modelo.usadasPorFormato[chave])) modelo.usadasPorFormato[chave]=Array.isArray(modelo.usadas)?modelo.usadas.slice():[];
+    modelo.usadas=modelo.usadasPorFormato[chave];
+    return modelo.usadasPorFormato;
+  }
+
   function gruposFixos(pessoas,tamanho,config){
     const restantes=pessoas.slice().sort((a,b)=>prioridadePessoa(b)-prioridadePessoa(a)||Math.random()-.5);
     const grupos=[];
@@ -424,18 +483,40 @@ const Fila = (function () {
     if(!fase?.modelo2) return;
     const modelo=fase.modelo2;
     const participantes=ativos();
-    const combinacoes=gerarCombinacoesModelo2(participantes,modelo.tamanho,modelo.cap);
+    let combinacoes;
     modelo.jogadores=participantes.map(p=>({...p}));
-    modelo.totalCombinacoes=participantes.length*(participantes.length-1)*(modelo.tamanho===3?participantes.length-2:1)/(modelo.tamanho===3?6:2);
+    if(modelo.tamanho===2){
+      // duplas: com misto, só as mistas; ordem sem pessoa repetida entre vizinhas, começando pela quadra
+      const possiveis=DuplasModelo2.gerarDuplasPossiveis(participantes,modelo.misto).map(t=>t.map(p=>p.n));
+      const emQuadra=fase.quadra.map(id=>dadosDaFase().times[id]||[]).filter(t=>t.length===2);
+      const ordenadas=DuplasModelo2.ordenarListaReferencia(possiveis,emQuadra).slice(0,2000);
+      const porNome=new Map(participantes.map(p=>[chavePessoa(p.n),p]));
+      combinacoes=ordenadas.map(t=>t.map(n=>porNome.get(chavePessoa(n))||{n:n,g:null}));
+      modelo.totalCombinacoes=DuplasModelo2.totalDeDuplas(participantes,modelo.misto);
+    }else{
+      combinacoes=gerarCombinacoesModelo2(participantes,modelo.tamanho,modelo.cap);
+      modelo.totalCombinacoes=participantes.length*(participantes.length-1)*(participantes.length-2)/6;
+    }
     modelo.combinacoesCompartilhadas=combinacoes.map(time=>time.map(p=>p.n));
     dadosDaFase().modelo2=modelo;
-    const inicio=linhasDoSorteio.findIndex(linha=>linha[0]==='model2-header');
-    if(inicio<0) return;
-    const sufixo=linhasDoSorteio.slice(inicio+1).filter(linha=>linha[0]!=='q'&&linha[0]!=='sig'&&!(linha[0]==='m'&&/combinações possíveis|composições de .* possíveis/i.test(linha[1])));
-    const linhas=[...linhasDoSorteio.slice(0,inicio),['model2-header','COMBINAÇÕES POSSÍVEIS (ordem de referência; a fila do app é montada durante os jogos)']];
+    if(!linhasDoSorteio.some(linha=>linha[0]==='model2-header')) return;
+    const config=plano.configuracao;
+    const modo=modelo.tamanho===3?'Trio rotativo Modelo 2':'Dupla rotativa Modelo 2';
+    const linhas=[
+      ['title','Sorteio de times'],
+      ['m','Filtros: '+modo+' | Priorizar misto: '+(modelo.misto?'sim':'não')+' | '+participantes.length+' jogadores'+(modelo.tamanho===3&&modelo.cap?' | Máx. de homens por time: '+modelo.cap.N+(modelo.cap.exact?' (exato)':' (até o máximo)'):'')],
+      ['h','JOGO ATUAL · Jogo '+((fase.jogos||0)+1)],
+      ['t',plano.unit+' 1: '+(dadosDaFase().times[fase.quadra[0]]||[]).join(' + ')],
+      ['t','          vs.'],
+      ['t',plano.unit+' 2: '+(dadosDaFase().times[fase.quadra[1]]||[]).join(' + ')],
+      ['model2-header','COMBINAÇÕES POSSÍVEIS (ordem de referência; a fila do app é montada durante os jogos)']
+    ];
     combinacoes.forEach((time,i)=>linhas.push(['q',plano.unit+' '+(i+1)+': '+time.map(p=>p.n).join(' + ')]));
-    linhas.push(['m',(modelo.totalCombinacoes>2000?'Lista compartilhada limitada a 2.000 composições de '+modelo.totalCombinacoes.toLocaleString('pt-BR')+' possíveis. ':modelo.totalCombinacoes.toLocaleString('pt-BR')+' combinações possíveis. ')+'A fila do acompanhamento prioriza quem está há mais tempo sem jogar e tenta evitar repetir formações ainda não usadas.']);
-    linhas.push(...sufixo);
+    linhas.push(['m',(modelo.totalCombinacoes>2000?'Lista compartilhada limitada a 2.000 composições de '+modelo.totalCombinacoes.toLocaleString('pt-BR')+' possíveis. ':modelo.totalCombinacoes.toLocaleString('pt-BR')+' combinações possíveis. ')+(modelo.tamanho===2?TEXTO_REGRAS_DUPLA_MODELO2:'A fila do acompanhamento prioriza quem está há mais tempo sem jogar e tenta evitar repetir formações ainda não usadas.')]);
+    if(fase.fila.length===1) linhas.push(['m','Uma equipe futura está preparada; o adversário será definido quando a partida atual terminar.']);
+    else if(fase.fila.length===0) linhas.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
+    const vencedorModelo2=modelo.tamanho===3?'O trio vencedor':'A dupla vencedora';
+    linhas.push(['m',vencedorPermanece()?vencedorModelo2+' permanece por mais uma partida e depois sai da quadra.':vencedorModelo2+' sai da quadra após a partida.']);
     const corpo=linhas.map(linha=>linha[1]).join('|');
     let hash=5381;
     for(const caractere of corpo) hash=((hash<<5)+hash+caractere.charCodeAt(0))>>>0;
@@ -444,9 +525,42 @@ const Fila = (function () {
     window.dispatchEvent(new CustomEvent('fila-sorteio-atualizado',{detail:{linhas:linhas}}));
   }
 
-  function escolherFormacoesModelo2(fase,pessoas,quantas,nomesReservados=[]){
+  // ---------- Dupla Modelo 2: regras de prioridade (duplas-modelo2.js) ----------
+  function niveisDoPlano(){
+    if(!plano.niveis||typeof plano.niveis!=='object') plano.niveis={};
+    return plano.niveis;
+  }
+  function nivelDoParticipante(nome){ return DuplasModelo2.nivelDe(niveisDoPlano(),nome); }
+
+  // duplas que já venceram alguma partida (usado na regra 6)
+  function duplasVencedoras(){
+    const chaves=new Set();
+    (estado?.historico||[]).forEach(jogo=>{
+      if(Array.isArray(jogo.vencedores)&&jogo.vencedores.length===2) chaves.add(DuplasModelo2.chaveDupla(jogo.vencedores));
+    });
+    return chaves;
+  }
+
+  function escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario){
+    const reservados=new Set((nomesReservados||[]).map(chavePessoa));
+    return DuplasModelo2.escolherDuplas({
+      pessoas:pessoas.filter(p=>!reservados.has(chavePessoa(p.n))),
+      quantas:quantas,
+      estatisticas:nome=>obterStats(nome),
+      niveis:niveisDoPlano(),
+      usadas:fase.modelo2.usadas||[],
+      vencedoras:duplasVencedoras(),
+      misto:fase.modelo2.misto,
+      adversario:adversario||null
+    });
+  }
+
+  // "adversario": nomes da equipe que a primeira formação vai enfrentar, quando já se sabe
+  function escolherFormacoesModelo2(fase,pessoas,quantas,nomesReservados=[],adversario=null){
     const modelo=fase.modelo2,k=modelo.tamanho;
     if(!modelo||quantas<1) return [];
+    normalizarUsadasPorFormato(modelo);
+    if(k===2) return escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario);
     const reservados=new Set(nomesReservados.map(chavePessoa));
     const candidatos=gerarCombinacoesModelo2(pessoas,k,modelo.cap).filter(time=>time.every(p=>!reservados.has(chavePessoa(p.n))));
     const usadas=new Set(modelo.usadas||[]);
@@ -480,7 +594,7 @@ const Fila = (function () {
     let id=dadosDaFase().times.findIndex(timeExistente=>assinaturaEquipe(timeExistente)===assinatura);
     if(id<0){id=dadosDaFase().times.length;dadosDaFase().times.push(time.map(p=>p.n));}
     fase.sequencia[id]=0;
-    fase.modelo2.usadas=fase.modelo2.usadas||[];
+    normalizarUsadasPorFormato(fase.modelo2);
     if(!fase.modelo2.usadas.includes(assinatura)) fase.modelo2.usadas.push(assinatura);
     return id;
   }
@@ -492,25 +606,26 @@ const Fila = (function () {
     const disponiveis=ativos().filter(p=>!emQuadra.has(chavePessoa(p.n))&&!reservados.has(chavePessoa(p.n)));
     const vagas=Math.min(2-fase.fila.length,Math.floor(disponiveis.length/modelo.tamanho));
     if(vagas<1) return;
-    const novos=escolherFormacoesModelo2(fase,disponiveis,vagas);
+    const adversario=fase.fila.length===1?(dadosDaFase().times[fase.fila[0].id]||null):null;
+    const novos=escolherFormacoesModelo2(fase,disponiveis,vagas,[],adversario);
     novos.forEach(time=>fase.fila.push({id:adicionarTimeModelo2(fase,time),jogou:false}));
   }
 
   function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor){
     const modelo=fase.modelo2,k=modelo.tamanho;
-    modelo.usadas=modelo.usadas||[];
+    normalizarUsadasPorFormato(modelo);
     fase.quadra.forEach(id=>{
       const assinatura=assinaturaEquipe(dadosDaFase().times[id]||[]);
       if(assinatura&&!modelo.usadas.includes(assinatura)) modelo.usadas.push(assinatura);
     });
     const preparados=fase.fila.map(item=>item.id);
-    const permanece=modelo.permanencia&&fase.sequencia[idVencedor]<JOGOS_SEGUIDOS_MAXIMO;
+    const permanece=vencedorPermanece()&&fase.sequencia[idVencedor]<JOGOS_SEGUIDOS_MAXIMO;
     fase.fila=[];
     if(permanece){
       let adversario=preparados.shift();
       if(adversario===undefined){
         const nomesVencedores=dadosDaFase().times[idVencedor];
-        const escolhido=escolherFormacoesModelo2(fase,ativos(),1,nomesVencedores);
+        const escolhido=escolherFormacoesModelo2(fase,ativos(),1,nomesVencedores,nomesVencedores);
         if(escolhido.length) adversario=adicionarTimeModelo2(fase,escolhido[0]);
       }
       if(adversario===undefined){
@@ -524,7 +639,8 @@ const Fila = (function () {
       let proximos=preparados.slice(0,2);
       while(proximos.length<2){
         const reservados=proximos.flatMap(id=>dadosDaFase().times[id]||[]);
-        const restantes=escolherFormacoesModelo2(fase,ativos(),2-proximos.length,reservados);
+        const adversario=proximos.length===1?reservados:null;
+        const restantes=escolherFormacoesModelo2(fase,ativos(),2-proximos.length,reservados,adversario);
         if(!restantes.length) break;
         const antes=proximos.length;
         restantes.forEach(time=>proximos.push(adicionarTimeModelo2(fase,time)));
@@ -561,7 +677,13 @@ const Fila = (function () {
       config.tipo=config.tipo==='trio-rotativo-modelo2'?'dupla-dinamica-modelo2':'dupla-dinamica';
       plano.unit='Dupla';plano.tamanho=2;
       fase.rotativo=null;fase.dinamico=true;fase.modo='fila';dadosDaFase().modo='fila';dadosDaFase().rotativo=null;dadosDaFase().dinamico=true;
-      if(config.tipo==='dupla-dinamica-modelo2') fase.modelo2={tamanho:2,jogadores:participantes.map(p=>({...p})),misto:config.misto,cap:null,permanencia:true,totalCombinacoes:participantes.length*(participantes.length-1)/2,combinacoesCompartilhadas:[],usadas:[]};
+      if(config.tipo==='dupla-dinamica-modelo2'){
+        const modelo=fase.modelo2||{tamanho:2,usadas:[]}, usadasPorFormato=normalizarUsadasPorFormato(modelo);
+        usadasPorFormato[String(modelo.tamanho)]=modelo.usadas.slice();
+        if(!Array.isArray(usadasPorFormato['2'])) usadasPorFormato['2']=[];
+        Object.assign(modelo,{tamanho:2,jogadores:participantes.map(p=>({...p})),misto:config.misto,cap:null,permanencia:true,totalCombinacoes:participantes.length*(participantes.length-1)/2,combinacoesCompartilhadas:[],usadas:usadasPorFormato['2'],usadasPorFormato});
+        fase.modelo2=modelo;
+      }
       {
         const formados=participantes.length>=4?(fase.modelo2?escolherFormacoesModelo2(fase,participantes,2):escolherEquipesAoVivo(fase,2,[],2,participantes)):null;
         if(!formados||(fase.modelo2?formados.length<2:!formados.equipes)){fase.bloqueada=true;fase.quadra=[fase.quadra[0],fase.quadra[1]];fase.revisaoJogo=(fase.revisaoJogo||0)+1;adicionarTimesNaFila(fase,[]);if(fase.modelo2)atualizarListaCompartilhadaModelo2(fase);return false;}
@@ -587,6 +709,10 @@ const Fila = (function () {
     if(config.tipo==='trio-rotativo-modelo2'||config.tipo==='dupla-dinamica-modelo2'){
       const tamanho=plano.tamanho;
       fase.modelo2=fase.modelo2||{tamanho:tamanho,usadas:[]};
+      const usadasPorFormato=normalizarUsadasPorFormato(fase.modelo2);
+      usadasPorFormato[String(fase.modelo2.tamanho)]=fase.modelo2.usadas.slice();
+      if(!Array.isArray(usadasPorFormato[String(tamanho)])) usadasPorFormato[String(tamanho)]=[];
+      fase.modelo2.usadas=usadasPorFormato[String(tamanho)];
       Object.assign(fase.modelo2,{tamanho:tamanho,jogadores:participantes.map(p=>({...p})),misto:config.misto,cap:tamanho===3?config.cap:null,permanencia:tamanho===3?(participantes.length===6?false:config.permanencia):true,totalCombinacoes:participantes.length*(participantes.length-1)*(tamanho===3?participantes.length-2:1)/(tamanho===3?6:2)});
       fase.dinamico=true;fase.rotativo=null;dadosDaFase().rotativo=null;dadosDaFase().dinamico=true;
       if(redesenharQuadra){
@@ -637,7 +763,7 @@ const Fila = (function () {
     if(plano.configuracao.tipo==='dupla-dinamica'){
       const duplas=gerarCombinacoes(ativos(),2).map(t=>t.map(p=>p.n));
       if(duplas.length<2){plano.fases.splice(indiceAtual+1);estado.fases.splice(indiceAtual+1);return;}
-      const faseNova={titulo:'Dupla dinâmica',modo:'fila',times:duplas,dinamico:true,rotativo:null};
+      const faseNova={titulo:'Dupla rotativa',modo:'fila',times:duplas,dinamico:true,rotativo:null};
       plano.fases.splice(indiceAtual+1,plano.fases.length,faseNova);
       estado.fases.splice(indiceAtual+1,estado.fases.length-indiceAtual-1,criarEstadoDaFase(faseNova));
       return;
@@ -669,6 +795,14 @@ const Fila = (function () {
     const fase=faseAtual();
     if(!fase) return;
     if(fase.mudancaFormatoPendente){
+      if(fase.modelo2&&fase.mudancaFormatoPendente.tamanho===3&&ativos().length<6){
+        delete fase.mudancaFormatoPendente;
+        estado.gestao.mensagem='A mudança para trios foi cancelada: são necessárias pelo menos 6 pessoas disponíveis.';
+      }
+      if(fase.modelo2&&dadosDaFase().modo==='fila'){
+        reconstruirFila(fase,false);
+        return;
+      }
       if(dadosDaFase().modo==='jogo') atualizarFuturasRodadas(estado.faseAtual);
       return;
     }
@@ -683,10 +817,94 @@ const Fila = (function () {
     if(antigoTipo==='dupla-rodadas'||antigoTipo==='trio-fixo') atualizarFuturasRodadas(estado.faseAtual);
   }
 
+  function agendarTrocaFormatoModelo2(tamanho,{salvarDesfazer=true}={}){
+    const fase=faseAtual(),config=plano.configuracao;
+    if(!fase?.modelo2||!['dupla-dinamica-modelo2','trio-rotativo-modelo2'].includes(config.tipo)) return false;
+    if(ativos().length<tamanho*2){
+      if(salvarDesfazer) guardarParaDesfazer();
+      estado.gestao.mensagem='Não é possível mudar para '+(tamanho===3?'trios':'duplas')+' sem pelo menos '+(tamanho*2)+' pessoas disponíveis.';
+      finalizarAcao();
+      return false;
+    }
+    if(salvarDesfazer) guardarParaDesfazer();
+    const tipo=tamanho===3?'trio-rotativo-modelo2':'dupla-dinamica-modelo2';
+    if(modoSalaCompartilhada){
+      estado.gestao.mudancaFormatoPendente=tamanho===3?'trios':'duplas';
+      estado.gestao.mensagem='A próxima partida será em '+(tamanho===3?'trios':'duplas')+'. A partida atual não será alterada.';
+      if(salvarDesfazer) finalizarAcao();
+      return true;
+    }
+    fase.mudancaFormatoPendente={tamanho,tipo,unit:tamanho===3?'Trio':'Dupla'};
+    estado.gestao.mensagem='A próxima partida será em '+(tamanho===3?'trios':'duplas')+'. A partida atual não será alterada.';
+    if(salvarDesfazer) finalizarAcao();
+    return true;
+  }
+
+  function cancelarTrocaFormatoModelo2(){
+    const fase=faseAtual();
+    if(modoSalaCompartilhada&&fase?.modelo2&&estado.gestao?.mudancaFormatoPendente){
+      guardarParaDesfazer();
+      estado.gestao.mudancaFormatoPendente=null;
+      estado.gestao.mensagem='Mudança de formato cancelada. A competição continua em '+(fase.modelo2.tamanho===3?'trios.':'duplas.');
+      finalizarAcao();
+      return true;
+    }
+    if(!fase?.mudancaFormatoPendente||!fase.modelo2) return false;
+    guardarParaDesfazer();
+    delete fase.mudancaFormatoPendente;
+    estado.gestao.mensagem='Mudança de formato cancelada. A competição continua em '+(fase.modelo2.tamanho===3?'trios.':'duplas.');
+    finalizarAcao();
+    return true;
+  }
+
+  function marcarFormacoesAtuaisUsadasModelo2(fase){
+    if(!fase?.modelo2) return;
+    const modelo=fase.modelo2;
+    normalizarUsadasPorFormato(modelo);
+    fase.quadra.forEach(id=>{
+      const assinatura=assinaturaEquipe(dadosDaFase().times[id]||[]);
+      if(assinatura&&!modelo.usadas.includes(assinatura)) modelo.usadas.push(assinatura);
+    });
+  }
+
+  function aplicarTrocaFormatoModelo2(fase){
+    const pendente=fase?.mudancaFormatoPendente;
+    if(!pendente||!fase.modelo2) return false;
+    const modelo=fase.modelo2,config=plano.configuracao;
+    const usadasPorFormato=normalizarUsadasPorFormato(modelo);
+    usadasPorFormato[String(modelo.tamanho)]=modelo.usadas.slice();
+    if(!Array.isArray(usadasPorFormato[String(pendente.tamanho)])) usadasPorFormato[String(pendente.tamanho)]=[];
+    config.tipo=pendente.tipo;
+    if(pendente.tamanho===3){
+      config.tipoTrioOriginal='trio-rotativo-modelo2';
+      if(typeof config.permanencia!=='boolean') config.permanencia=true;
+    }
+    plano.tamanho=pendente.tamanho;
+    plano.unit=pendente.unit;
+    modelo.tamanho=pendente.tamanho;
+    modelo.usadas=usadasPorFormato[String(pendente.tamanho)];
+    modelo.permanencia=pendente.tamanho===3?(ativos().length===6?false:config.permanencia):true;
+    modelo.cap=pendente.tamanho===3?config.cap:null;
+    fase.dinamico=true;
+    fase.modo='fila';
+    dadosDaFase().modo='fila';
+    delete fase.mudancaFormatoPendente;
+    return true;
+  }
+
+  function alternarFormatoModelo2(){
+    const fase=faseAtual();
+    if(!fase?.modelo2) return;
+    if(modoSalaCompartilhada?!!estado.gestao?.mudancaFormatoPendente:!!fase.mudancaFormatoPendente){cancelarTrocaFormatoModelo2();return;}
+    const proximo=fase.modelo2.tamanho===3?2:3;
+    agendarTrocaFormatoModelo2(proximo);
+  }
+
   function solicitarRetornoParaTrio(){
     const config=plano.configuracao;
     if(!config.tipoTrioOriginal||ativos().length<6||String(config.tipo).startsWith('trio-')) return false;
     if(!confirm('Há participantes suficientes para voltar ao formato de trios. Deseja refazer os próximos sorteios em trios?')) return false;
+    if(config.tipo==='dupla-dinamica-modelo2') return agendarTrocaFormatoModelo2(3,{salvarDesfazer:false});
     config.tipo=config.tipoTrioOriginal;
     plano.tamanho=3;plano.unit='Trio';
     const fase=faseAtual();fase.mudancaFormatoPendente=true;
@@ -779,10 +997,12 @@ const Fila = (function () {
     const campo=$('participantNameNew'), nome=(campo?.value||'').trim();
     if(!nome){alert('Informe o nome da pessoa.');campo?.focus();return;}
     if(normalizarParticipantes().some(p=>chavePessoa(p.n)===chavePessoa(nome))){alert('Essa pessoa já está na competição.');return;}
-    const config=plano.configuracao,genero=config.misto?$('participantGenderNew')?.value:null;
-    if(config.misto&&!genero){alert('Selecione o grupo da pessoa.');return;}
+    const genero=$('participantGenderNew')?.value||'';
+    if(!genero){alert('Selecione o gênero da pessoa (masculino ou feminino).');return;}
+    const nivel=DuplasModelo2.nivelValido($('participantLevelNew')?.value);
     guardarParaDesfazer();
-    plano.participantes.push({n:nome,g:genero||null});
+    plano.participantes.push({n:nome,g:genero});
+    niveisDoPlano()[chavePessoa(nome)]=nivel;
     estado.gestao.stats[chavePessoa(nome)]={espera:0,partidas:0};
     (estado.gestao.novosAposJogo||(estado.gestao.novosAposJogo=[])).push(chavePessoa(nome));
     solicitarRetornoParaTrio();
@@ -829,7 +1049,7 @@ const Fila = (function () {
     if(fase.modelo2){atualizarFilaModelo2DepoisDoJogo(fase,idVencedor);return;}
     const rotativo=dadosDaFase().rotativo;
     if(rotativo && rotativo.modo==='reservas'){
-      const deveFicar=rotativo.permanencia && fase.sequencia[idVencedor] < JOGOS_SEGUIDOS_MAXIMO;
+      const deveFicar=vencedorPermanece() && fase.sequencia[idVencedor] < JOGOS_SEGUIDOS_MAXIMO;
       if(deveFicar){
         const pessoasVencedoras=dadosDaFase().times[idVencedor];
         const desafiante=escolherEquipesAoVivo(fase,1,pessoasVencedoras,3);
@@ -848,7 +1068,7 @@ const Fila = (function () {
 
     if(fase.dinamico){
       fase.fila.push({id:idPerdedor,jogou:true});
-      const maximo=rotativo?(rotativo.permanencia?JOGOS_SEGUIDOS_MAXIMO:1):JOGOS_SEGUIDOS_MAXIMO;
+      const maximo=vencedorPermanece()?JOGOS_SEGUIDOS_MAXIMO:1;
       if(fase.sequencia[idVencedor]>=maximo){
         fase.fila.push({id:idVencedor,jogou:true});
         colocarDoisNovosEmQuadra(fase);
@@ -868,7 +1088,8 @@ const Fila = (function () {
 
     fase.fila.push({ id: idPerdedor, jogou: true });            // quem perde vai para o fim
 
-    const maximo=rotativo ? (rotativo.permanencia ? JOGOS_SEGUIDOS_MAXIMO : 1) : JOGOS_SEGUIDOS_MAXIMO;
+    // opção desmarcada: o vencedor sai logo, atrás de quem perdeu, e entram os 2 próximos
+    const maximo=vencedorPermanece() ? JOGOS_SEGUIDOS_MAXIMO : 1;
     if (fase.sequencia[idVencedor] >= maximo) {
       // o vencedor já usou a partida adicional: também sai, atrás de quem perdeu
       fase.fila.push({ id: idVencedor, jogou: true });
@@ -918,12 +1139,17 @@ const Fila = (function () {
 
     if(ativos().length<4){
       fase.bloqueada=true;fase.fila=[];
+      delete fase.mudancaFormatoPendente;
       estado.gestao.mensagem='Resultado registrado. Não é possível montar novas partidas com menos de quatro pessoas disponíveis.';
       finalizarAcao();return;
     }
     estado.gestao.mensagem='';
 
     if(fase.mudancaFormatoPendente&&dados.modo==='fila'){
+      if(fase.modelo2&&typeof fase.mudancaFormatoPendente==='object'){
+        marcarFormacoesAtuaisUsadasModelo2(fase);
+        aplicarTrocaFormatoModelo2(fase);
+      }
       reconstruirFila(fase,true);
       delete fase.mudancaFormatoPendente;
     } else if (dados.modo === 'jogo') {
@@ -946,7 +1172,10 @@ const Fila = (function () {
       && estado.faseAtual === pedido.faseAtual
       && (fase.jogos || 0) === pedido.jogos
       && JSON.stringify(fase.quadra) === JSON.stringify(pedido.quadra);
-    if (!correspondeAoJogo || !fase.quadra.includes(pedido.idVencedor)) return false;
+    if (!correspondeAoJogo || !fase.quadra.includes(pedido.idVencedor)) {
+      console.warn('Pedido de encerramento não corresponde à partida atual:', pedido, { planoId: plano.id, faseAtual: estado.faseAtual, jogos: fase.jogos, quadra: fase.quadra });
+      return false;
+    }
     registrarVitoria(pedido.idVencedor);
     try {
       if (JSON.parse(ArmazenamentoLocal.getItem(CHAVE_PEDIDO_PLACAR) || 'null')?.id === pedido.id) {
@@ -962,6 +1191,7 @@ const Fila = (function () {
       const pedido = JSON.parse(ArmazenamentoLocal.getItem(CHAVE_PEDIDO_PLACAR) || 'null');
       return processarPedidoDeEncerramento(pedido);
     } catch (erro) {
+      console.error('Falha ao registrar o vencedor:', erro);
       return false;
     }
   }
@@ -1112,12 +1342,7 @@ const Fila = (function () {
 
     if (timeIncompleto(id)) nome.appendChild(criar('div', 'etiqueta', 'INCOMPLETO'));
 
-    const permanenciaModelo2=fase.modelo2?.permanencia;
-    const saiDepois=dados.rotativo
-      ? (!dados.rotativo.permanencia || fase.sequencia[id] >= JOGOS_SEGUIDOS_MAXIMO)
-      : fase.modelo2
-        ? (!permanenciaModelo2 || fase.sequencia[id] >= JOGOS_SEGUIDOS_MAXIMO)
-      : fase.sequencia[id] >= JOGOS_SEGUIDOS_MAXIMO;
+    const saiDepois=!vencedorPermanece() || fase.sequencia[id] >= JOGOS_SEGUIDOS_MAXIMO;
     if (dados.modo === 'fila' && saiDepois) {
       nome.appendChild(criar('div', 'etiqueta', 'SAI APÓS ESTE JOGO'));
     }
@@ -1125,7 +1350,7 @@ const Fila = (function () {
     linha.appendChild(nome);
 
     const jogoJaDecidido = dados.modo === 'jogo' && fase.vencedor !== null;
-    if (!jogoJaDecidido && !fase.bloqueada) {
+    if (!modoSalaCompartilhada && !jogoJaDecidido && !fase.bloqueada) {
       linha.appendChild(criarBotao('btn-venceu', 'Venceu', 'venceu', id));
     } else if (fase.vencedor === id) {
       linha.appendChild(criar('span', 'etiqueta destaque', 'VENCEU'));
@@ -1150,9 +1375,11 @@ const Fila = (function () {
     caixa.appendChild(linhaDoTimeEmQuadra(fase.quadra[1], fase, dados));
 
     const controles = criar('div', 'linha');
-    const desfazer = criarBotao('btn-mini', 'Desfazer', 'desfazer');
-    desfazer.disabled = estado.desfazer.length === 0;
-    controles.appendChild(desfazer);
+    if (!modoSalaCompartilhada) {
+      const desfazer = criarBotao('btn-mini', 'Desfazer', 'desfazer');
+      desfazer.disabled = estado.desfazer.length === 0;
+      controles.appendChild(desfazer);
+    }
 
     if (totalDeFases > 1) {
       const anterior = criarBotao('btn-mini', '‹ Rodada anterior', 'rodada-anterior');
@@ -1166,11 +1393,13 @@ const Fila = (function () {
     }
     caixa.appendChild(controles);
 
-    const linhaCompartilhar = criar('div', 'linha');
-    const botaoCompartilhar = criarBotao('btn-mini', 'Compartilhar andamento', 'compartilhar-andamento');
-    botaoCompartilhar.style.flex = '1';
-    linhaCompartilhar.appendChild(botaoCompartilhar);
-    caixa.appendChild(linhaCompartilhar);
+    if (!modoSalaCompartilhada) {
+      const linhaCompartilhar = criar('div', 'linha');
+      const botaoCompartilhar = criarBotao('btn-mini', 'Compartilhar andamento', 'compartilhar-andamento');
+      botaoCompartilhar.style.flex = '1';
+      linhaCompartilhar.appendChild(botaoCompartilhar);
+      caixa.appendChild(linhaCompartilhar);
+    }
 
     if(!fase.bloqueada&&estado.gestao.mensagem&&(estado.gestao.mensagem.startsWith('Não é possível montar')||estado.gestao.mensagem.startsWith('Sem reservas suficientes')||estado.gestao.mensagem.startsWith('Não foi possível manter dois trios'))){
       caixa.appendChild(criar('div','err',estado.gestao.mensagem));
@@ -1182,13 +1411,41 @@ const Fila = (function () {
     }
 
     if (dados.modo === 'fila') {
-      const explicacao=fase.modelo2
-        ? (fase.modelo2.permanencia?((fase.modelo2.tamanho===3?'O trio':'A dupla')+' vencedor permanece por mais uma partida e depois sai da quadra.'):((fase.modelo2.tamanho===3?'O trio':'A dupla')+' vencedor sai da quadra após cada partida.'))
-        : dados.rotativo
-        ? (dados.rotativo.permanencia ? 'O trio vencedor permanece por mais uma partida e depois sai da quadra.' : 'O trio vencedor sai da quadra após cada partida.')
-        : 'O vencedor fica no máximo mais 1 jogo; quem perde vai para o fim da fila';
-      caixa.appendChild(criar('div', 'etiqueta', explicacao));
+      caixa.appendChild(criarOpcaoVencedorPermanece());
+      caixa.appendChild(criar('div', 'etiqueta', textoDaRegraDoVencedor(fase, dados)));
     }
+  }
+
+  // checkbox "Vencedor permanece por mais uma partida" do cartão da quadra
+  function criarOpcaoVencedorPermanece() {
+    const bloqueadaPorSeis = permanenciaBloqueadaPorSeis();
+    const bloco = criar('div');
+    const rotulo = criar('label', 'chk');
+    const caixaDeMarcar = criar('input', '', undefined, { type: 'checkbox', id: 'winnerStays' });
+    caixaDeMarcar.checked = !bloqueadaPorSeis && opcaoVencedorPermanece();
+    // sem data-acao quando bloqueada: assim o controle da sala não a reativa
+    if (bloqueadaPorSeis) caixaDeMarcar.disabled = true;
+    else caixaDeMarcar.setAttribute('data-acao', 'vencedor-permanece');
+    rotulo.appendChild(caixaDeMarcar);
+    rotulo.appendChild(document.createTextNode(' Vencedor permanece por mais uma partida'));
+    bloco.appendChild(rotulo);
+    if (bloqueadaPorSeis) bloco.appendChild(criar('p', 'small', 'Com 6 jogadores, os vencedores saem para permitir a rotação.'));
+    return bloco;
+  }
+
+  // texto da regra logo abaixo do checkbox; acompanha o estado da opção
+  function textoDaRegraDoVencedor(fase, dados) {
+    const vencedor = fase.modelo2
+      ? (fase.modelo2.tamanho === 3 ? 'O trio vencedor' : 'A dupla vencedora')
+      : dados.rotativo ? 'O trio vencedor' : null;
+    if (vencedorPermanece()) {
+      return vencedor
+        ? vencedor + ' permanece por mais uma partida e depois sai da quadra.'
+        : 'O vencedor fica no máximo mais 1 jogo; quem perde vai para o fim da fila';
+    }
+    return vencedor
+      ? vencedor + ' sai da quadra após cada partida.'
+      : 'O vencedor sai após cada jogo; quem perde vai para o fim da fila e o vencedor logo atrás';
   }
 
   function renderizarFila() {
@@ -1205,7 +1462,8 @@ const Fila = (function () {
       caixa.appendChild(criar('div','small','Modelo 2 · a fila é formada durante os jogos, priorizando quem está há mais tempo sem jogar.'));
       if(fase.fila.length===0){
         caixa.appendChild(criar('div','etiqueta','AGUARDANDO O FIM DA PARTIDA PARA FORMAR OS PRÓXIMOS TIMES'));
-        return;
+      }else{
+        caixa.appendChild(criar('div','small','Próximos times preparados'));
       }
     }
     if(configRotativa && configRotativa.modo==='reservas'){
@@ -1225,45 +1483,72 @@ const Fila = (function () {
       });
       return;
     }
-    if (fase.fila.length === 0) {
+    if (fase.fila.length === 0 && !fase.modelo2) {
       caixa.appendChild(criar('div', 'etiqueta', 'FILA VAZIA'));
       return;
     }
 
-    const idProximo = idDoProximo(fase);
-    const todosJaJogaram = fase.fila.every(item => item.jogou);   // nova volta: ninguém aparece riscado
-    
+    if(fase.fila.length){
+      const idProximo = idDoProximo(fase);
+      const todosJaJogaram = fase.fila.every(item => item.jogou);   // nova volta: ninguém aparece riscado
+      const visiveis=configRotativa ? fase.fila.slice(0,fase.filaVisivel||20) : fase.fila;
+      visiveis.forEach(item => {
+        let classe = 'linha';
+        if (item.id === idProximo) classe += ' proximo';
+        if (item.jogou && !todosJaJogaram) classe += ' jogou';
+        const linha = criar('div', classe);
 
-    const visiveis=configRotativa ? fase.fila.slice(0,fase.filaVisivel||20) : fase.fila;
-    visiveis.forEach(item => {
-      let classe = 'linha';
-      if (item.id === idProximo) classe += ' proximo';
-      if (item.jogou && !todosJaJogaram) classe += ' jogou';
-      const linha = criar('div', classe);
+        const nome = criar('div', 'nome', descricao(item.id));
+        if (item.id === idProximo) nome.appendChild(criar('div', 'etiqueta destaque', 'PRÓXIMO'));
+        if (timeIncompleto(item.id)) nome.appendChild(criar('div', 'etiqueta', 'INCOMPLETO'));
+        linha.appendChild(nome);
 
-      const nome = criar('div', 'nome', descricao(item.id));
-      if (item.id === idProximo) nome.appendChild(criar('div', 'etiqueta destaque', 'PRÓXIMO'));
-      if (timeIncompleto(item.id)) nome.appendChild(criar('div', 'etiqueta', 'INCOMPLETO'));     
-      linha.appendChild(nome);
-
-      const grupo = criar('div', 'grupo-botoes');
-      grupo.appendChild(criarBotao('btn-mini', item.jogou ? 'Desmarcar' : 'Já jogou', 'jogou', item.id));
-      grupo.appendChild(criarBotao('btn-mini', 'Pular', 'pular', item.id));
-      linha.appendChild(grupo);
-      caixa.appendChild(linha);
-    });
-    if(configRotativa && visiveis.length<fase.fila.length){
-      const sentinela=criar('div','small','Role até o fim para carregar os próximos trios.');
-      caixa.appendChild(sentinela);
-      if('IntersectionObserver' in window){
-        filaObserver=new IntersectionObserver(entries=>{
-          if(entries.some(e=>e.isIntersecting)){
-            fase.filaVisivel=Math.min(fase.fila.length,(fase.filaVisivel||20)+20);
-            renderizar();
-          }
-        },{rootMargin:'120px'});
-        filaObserver.observe(sentinela);
+        const grupo = criar('div', 'grupo-botoes');
+        grupo.appendChild(criarBotao('btn-mini', item.jogou ? 'Desmarcar' : 'Já jogou', 'jogou', item.id));
+        grupo.appendChild(criarBotao('btn-mini', 'Pular', 'pular', item.id));
+        linha.appendChild(grupo);
+        caixa.appendChild(linha);
+      });
+      if(configRotativa && visiveis.length<fase.fila.length){
+        const sentinela=criar('div','small','Role até o fim para carregar os próximos trios.');
+        caixa.appendChild(sentinela);
+        if('IntersectionObserver' in window){
+          filaObserver=new IntersectionObserver(entries=>{
+            if(entries.some(e=>e.isIntersecting)){
+              fase.filaVisivel=Math.min(fase.fila.length,(fase.filaVisivel||20)+20);
+              renderizar();
+            }
+          },{rootMargin:'120px'});
+          filaObserver.observe(sentinela);
+        }
       }
+    }
+
+    if(fase.modelo2){
+      caixa.appendChild(criar('div','small','Reservas · quem está há mais tempo sem jogar entra primeiro.'));
+      const emQuadra=new Set(fase.quadra.flatMap(id=>dadosDaFase().times[id]||[]).map(chavePessoa));
+      const reservas=fase.modelo2.jogadores.filter(p=>!emQuadra.has(chavePessoa(p.n))).slice().sort((a,b)=>{
+        const statsA=obterStats(a.n),statsB=obterStats(b.n);
+        return statsB.espera-statsA.espera||statsA.partidas-statsB.partidas||a.n.localeCompare(b.n,'pt-BR');
+      });
+      if(!reservas.length) caixa.appendChild(criar('div','etiqueta','TODOS OS PARTICIPANTES ESTÃO NA QUADRA'));
+      reservas.forEach((p,i)=>{
+        const linha=criar('div','linha'+(i<3?' proximo':''));
+        linha.appendChild(criar('div','nome',p.n));
+        linha.appendChild(criar('span','etiqueta',(obterStats(p.n).espera||0)+' jogo(s) aguardando'));
+        caixa.appendChild(linha);
+      });
+      const pendente=modoSalaCompartilhada
+        ? (estado.gestao?.mudancaFormatoPendente ? {tamanho:estado.gestao.mudancaFormatoPendente==='trios'?3:2} : null)
+        : fase.mudancaFormatoPendente;
+      const tamanhoDestino=pendente?pendente.tamanho:(fase.modelo2.tamanho===3?2:3);
+      const nomeDestino=tamanhoDestino===3?'trios':'duplas';
+      const botaoFormato=criarBotao('ghost',pendente?'Cancelar mudança para '+nomeDestino:'Mudar para '+nomeDestino,'alternar-formato-modelo2');
+      botaoFormato.style.width='100%';
+      botaoFormato.disabled=!pendente&&ativos().length<tamanhoDestino*2;
+      caixa.appendChild(botaoFormato);
+      if(pendente) caixa.appendChild(criar('div','small','A troca acontecerá depois que a partida atual terminar.'));
+      else if(botaoFormato.disabled) caixa.appendChild(criar('div','small','São necessárias pelo menos '+(tamanhoDestino*2)+' pessoas disponíveis para jogar em '+nomeDestino+'.'));
     }
   }
 
@@ -1284,6 +1569,42 @@ const Fila = (function () {
     });
   }
 
+  // seletor de nível (1 a 3) de cada pessoa; visível só no cartão do organizador
+  function criarSeletorNivel(indice,nivelAtual){
+    const seletor=document.createElement('select');
+    seletor.className='nivel-select';
+    seletor.setAttribute('aria-label','Nível');
+    seletor.setAttribute('data-acao','nivel-participante');
+    seletor.setAttribute('data-id',indice);
+    [1,2,3].forEach(n=>{
+      const opcao=document.createElement('option');
+      opcao.value=String(n); opcao.textContent='Nível '+n;
+      if(n===nivelAtual) opcao.selected=true;
+      seletor.appendChild(opcao);
+    });
+    return seletor;
+  }
+
+  // muda o nível durante a competição; vale para as próximas duplas montadas
+  function alterarNivelParticipante(indice,valor){
+    const participante=normalizarParticipantes()[indice];if(!participante)return;
+    const nivel=DuplasModelo2.nivelValido(valor);
+    if(nivel===nivelDoParticipante(participante.n)) return;
+    guardarParaDesfazer();
+    niveisDoPlano()[chavePessoa(participante.n)]=nivel;
+    estado.gestao.mensagem='Nível de '+participante.n+' alterado para '+nivel+'. Vale para as próximas duplas montadas.';
+    if(modoSalaCompartilhada) acaoCompartilhadaAtual='participant.level';
+    finalizarAcao();
+  }
+
+  document.addEventListener('change', evento => {
+    const opcaoVencedor = evento.target.closest('input[data-acao="vencedor-permanece"]');
+    if (opcaoVencedor && estado) { alterarVencedorPermanece(opcaoVencedor.checked); return; }
+    const seletor = evento.target.closest('select[data-acao="nivel-participante"]');
+    if (!seletor || !estado) return;
+    alterarNivelParticipante(Number(seletor.getAttribute('data-id')), seletor.value);
+  });
+
   function renderizarParticipantes(){
     const caixa=$('trackerParticipants');
     if(!caixa) return;
@@ -1291,13 +1612,14 @@ const Fila = (function () {
     caixa.hidden=!participantes.length;
     if(!participantes.length) return;
     $('participantList').innerHTML='';
-    $('participantGenderRow').hidden=!plano.configuracao.misto;
     $('participantStatus').textContent=estado.gestao.mensagem||'Ausências, reativações e novas entradas alteram apenas os próximos sorteios, salvo quando não houver trios possíveis.';
     const ausentes=new Set(estado.gestao.ausentes.map(chavePessoa));
     participantes.forEach((p,i)=>{
       const linha=criar('div','linha');
-      const nome=criar('div','nome',p.n+(ausentes.has(chavePessoa(p.n))?' · ausente':''));
+      const genero=p.g==='F'?' · Feminino':p.g==='M'?' · Masculino':'';
+      const nome=criar('div','nome',p.n+genero+(ausentes.has(chavePessoa(p.n))?' · ausente':''));
       linha.appendChild(nome);
+      linha.appendChild(criarSeletorNivel(i,nivelDoParticipante(p.n)));
       linha.appendChild(criarBotao('btn-mini',ausentes.has(chavePessoa(p.n))?'Reativar':'Marcar ausência',ausentes.has(chavePessoa(p.n))?'reativar-participante':'ausentar-participante',i));
       $('participantList').appendChild(linha);
     });
@@ -1330,7 +1652,20 @@ const Fila = (function () {
     if (!botao || !estado) return;
     const id = Number(botao.getAttribute('data-id'));
 
-    switch (botao.getAttribute('data-acao')) {
+    const action = botao.getAttribute('data-acao');
+    if (modoSalaCompartilhada) {
+      acaoCompartilhadaAtual = ({
+        venceu: 'match.finish',
+        jogou: 'queue.togglePlayed',
+        pular: 'queue.skip',
+        desfazer: 'command.undo',
+        'ausentar-participante': 'participant.absent',
+        'reativar-participante': 'participant.reactivate',
+        'adicionar-participante': 'participant.add',
+        'alternar-formato-modelo2': (modoSalaCompartilhada ? !!estado.gestao?.mudancaFormatoPendente : !!faseAtual()?.mudancaFormatoPendente) ? 'format.change.cancel' : 'format.change'
+      })[action] || 'state.update';
+    }
+    switch (action) {
       case 'venceu':           registrarVitoria(id); break;
       case 'jogou':            alternarJaJogou(id); break;
       case 'pular':            pularParaOFim(id); break;
@@ -1343,6 +1678,7 @@ const Fila = (function () {
       case 'ausentar-participante': registrarAusencia(id); break;
       case 'reativar-participante': reativarParticipante(id); break;
       case 'adicionar-participante': adicionarParticipante(); break;
+      case 'alternar-formato-modelo2': alternarFormatoModelo2(); break;
     }
   });
 
@@ -1373,6 +1709,35 @@ const Fila = (function () {
     renderizar();
   }
 
+  function iniciarCompartilhado(novoPlano, novoEstado) {
+    modoSalaCompartilhada = true;
+    plano = structuredClone(novoPlano);
+    estado = structuredClone(novoEstado);
+    if (!Array.isArray(estado.desfazer)) estado.desfazer = [];
+    linhasDoSorteio = [];
+    formularioDoSorteio = null;
+    normalizarParticipantes();
+    normalizarStatsGestao();
+    normalizarTrocaFormatoCompartilhada();
+    renderizar();
+  }
+
+  function atualizarSnapshotCompartilhado(novoPlano, novoEstado) {
+    if (!modoSalaCompartilhada) return;
+    plano = structuredClone(novoPlano);
+    estado = structuredClone(novoEstado);
+    if (!Array.isArray(estado.desfazer)) estado.desfazer = [];
+    normalizarParticipantes();
+    normalizarStatsGestao();
+    normalizarTrocaFormatoCompartilhada();
+    renderizar();
+  }
+
+  function obterSnapshotCompartilhado() {
+    if (!modoSalaCompartilhada || !plano || !estado) return null;
+    return { plano: structuredClone(plano), estado: structuredClone(estado) };
+  }
+
   function quantidadeDeJogos() {
     return estado ? estado.historico.length : 0;
   }
@@ -1387,6 +1752,7 @@ const Fila = (function () {
     return true;
   }
     ArmazenamentoLocal.subscribe(evento => {
+    if (modoSalaCompartilhada) return;
     if (evento.key === CHAVE_STORAGE) {
       carregar();
       return;
@@ -1405,6 +1771,9 @@ const Fila = (function () {
     obterSorteio: obterSorteio,
     obterAndamento: obterAndamento,
     iniciarComAndamento: iniciarComAndamento,
+    iniciarCompartilhado: iniciarCompartilhado,
+    atualizarSnapshotCompartilhado: atualizarSnapshotCompartilhado,
+    obterSnapshotCompartilhado: obterSnapshotCompartilhado,
     quantidadeDeJogos: quantidadeDeJogos,
     trocarLados: trocarLados,
     processarPedidoPendente: processarPedidoPendente

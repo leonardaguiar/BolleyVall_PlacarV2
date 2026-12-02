@@ -108,6 +108,31 @@
     background:rgba(47,111,237,.15);border:1px solid var(--accent);
     border-radius:10px;padding:10px 12px;font-size:14px;margin:14px 0;
   }
+  .add-jogador{display:flex;gap:8px;align-items:center;}
+  .add-jogador input,.add-opcoes select,.lista-jogadores select,#trackerParticipants .nivel-select{
+    background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;
+    padding:8px;font-size:15px;font-family:inherit;min-height:44px;
+  }
+  .add-jogador input{flex:1;min-width:0;}
+  .btn-add{
+    flex:0 0 44px;width:44px;height:44px;border:none;border-radius:10px;
+    background:var(--accent);color:#fff;font-size:24px;font-weight:700;line-height:1;cursor:pointer;
+  }
+  .add-opcoes{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap;}
+  .add-opcoes select{flex:1;min-width:120px;}
+  .genero-radio{display:flex;gap:14px;align-items:center;flex:1;min-width:200px;min-height:44px;}
+  .genero-radio label{display:flex;align-items:center;gap:8px;font-size:15px;cursor:pointer;}
+  #pasteBox .ghost{width:100%;margin-top:8px;}
+  .lista-jogadores{margin-top:8px;}
+  .jogador{display:grid;grid-template-columns:minmax(0,1fr) auto auto 44px;align-items:center;gap:6px;padding:6px 0;border-top:1px solid var(--line);}
+  .jogador .nome{min-width:0;word-break:break-word;font-size:15px;}
+  .jogador select{padding:6px 4px;font-size:14px;}
+  .btn-remover{
+    background:transparent;color:#FFB4B6;border:1px solid var(--line);border-radius:10px;
+    font-weight:700;font-size:16px;min-width:44px;min-height:44px;cursor:pointer;
+  }
+  #trackerParticipants .linha{flex-wrap:wrap;}
+  #trackerParticipants .nivel-select{padding:6px;font-size:14px;}
   #sharedProgress summary{cursor:pointer;font-weight:700;font-size:15px;padding:4px 0 10px;}
   #sharedProgress .shared-list{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);}
   #sharedProgress .shared-list h2{font-size:13px;margin:0 0 8px;color:var(--ink-dim);font-weight:700;letter-spacing:.03em;text-transform:uppercase;}
@@ -124,9 +149,15 @@
   <div class="aviso" id="sharedViewerNote" hidden>
     Modo visualizador: você acompanha a sala até gerar um novo sorteio local neste aparelho.
   </div>
+  <div class="aviso" id="sharedOrganizerNote" hidden>
+    Sala compartilhada · organize a fila e os participantes. As alterações são sincronizadas com os outros aparelhos.
+    <div id="sharedOrganizerStatus" class="small">Conectando à sala…</div>
+    <button class="ghost" id="sharedOrganizerControl" type="button" hidden>Assumir controle</button>
+  </div>
   <details class="card" id="sharedProgress" hidden>
     <summary>Fila, histórico e ranking</summary>
     <p class="small" id="sharedStatus">Conectando à sala…</p>
+    <label class="chk" id="sharedWinnerStaysRow" hidden><input type="checkbox" id="sharedWinnerStays" disabled> Vencedor permanece por mais uma partida</label>
     <section class="shared-list">
       <h2>Fila</h2>
       <ol id="sharedQueue"></ol>
@@ -144,7 +175,7 @@
     </section>
   </details>
 
-  <section class="card">
+  <section class="card" id="sortOptionsCard">
     <h2>Opções</h2>
     <label class="chk"><input type="checkbox" id="mixed"> Priorizar misto</label>
     <label class="chk"><input type="checkbox" id="trio"> Trio (desmarcado = dupla)</label>
@@ -154,13 +185,11 @@
         <label class="chk"><input type="radio" name="trioMode" value="rotativo"> Trio rotativo · Modelo 1</label>
         <label class="chk"><input type="radio" name="trioMode" value="rotativo-modelo2"> Trio rotativo · Modelo 2</label>
       </div>
-      <label class="chk" id="stayRow"><input type="checkbox" id="winnerStays" checked> Trio vencedor permanece por mais uma partida</label>
-      <p class="small" id="stayHint" hidden>Com 6 jogadores, os vencedores saem para permitir a rotação.</p>
     </div>
     <div class="row" id="modeRow">
       <label class="chk"><input type="checkbox" id="fixed"> Dupla fixa</label>
-      <label class="chk"><input type="checkbox" id="dynamic" checked> Dupla dinâmica</label>
-      <label class="chk"><input type="checkbox" id="dynamicModel2"> Dupla dinâmica · Modelo 2</label>
+      <label class="chk"><input type="checkbox" id="dynamic" checked> Dupla rotativa</label>
+      <label class="chk"><input type="checkbox" id="dynamicModel2"> Dupla rotativa · Modelo 2</label>
     </div>
     <div class="field">
       <label for="rounds">Rodadas (opcional)</label>
@@ -182,22 +211,33 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="sortPlayersCard">
     <h2>Jogadores</h2>
-    <div id="boxAll">
+    <div class="add-jogador" id="addPlayerRow">
+      <input type="text" id="playerNameNew" maxlength="80" placeholder="Nome da pessoa" autocomplete="off" enterkeyhint="done">
+      <button class="btn-add" id="addPlayerBtn" type="button" aria-label="Adicionar pessoa">+</button>
+    </div>
+    <div class="add-opcoes">
+      <div class="genero-radio" role="radiogroup" aria-label="Gênero">
+        <label><input type="radio" name="playerGenderNew" value="M" checked> Masculino</label>
+        <label><input type="radio" name="playerGenderNew" value="F"> Feminino</label>
+      </div>
+      <select id="playerLevelNew" aria-label="Nível">
+        <option value="1">Nível 1</option>
+        <option value="2">Nível 2</option>
+        <option value="3" selected>Nível 3</option>
+      </select>
+    </div>
+    <p class="small">Nível 1 é o menor e 3 o maior. Sem nível definido, a pessoa fica no nível 3.</p>
+    <label class="chk"><input type="checkbox" id="pasteMode"> Colar lista de nomes</label>
+    <div id="pasteBox" hidden>
       <textarea id="namesAll" placeholder="Ana, Bruno, Carla&#10;ou um nome por linha"></textarea>
+      <p class="small">Separe os nomes por vírgula ou por linha. Depois de adicionar, defina o gênero e o nível de cada pessoa na lista.</p>
+      <button class="ghost" id="pasteAddBtn" type="button">Adicionar nomes à lista</button>
     </div>
-    <div id="boxMixed" class="two" hidden>
-      <div>
-        <div class="small">Homens</div>
-        <textarea id="namesM" placeholder="Bruno, Carlos..."></textarea>
-      </div>
-      <div>
-        <div class="small">Mulheres</div>
-        <textarea id="namesF" placeholder="Ana, Carla..."></textarea>
-      </div>
-    </div>
-    <p class="small">Separe os nomes por vírgula ou por linha.</p>
+    <p class="small" id="playerMsg" hidden></p>
+    <div id="playerList" class="lista-jogadores"></div>
+    <p class="small" id="playerCount"></p>
   </section>
 
   <p class="small" id="comboCount" hidden></p>
@@ -229,12 +269,19 @@
         <label for="participantNameNew">Adicionar pessoa</label>
         <input type="text" id="participantNameNew" maxlength="80" placeholder="Nome">
       </div>
-      <div class="field" id="participantGenderRow" hidden>
-        <label for="participantGenderNew">Grupo</label>
+      <div class="field" id="participantGenderRow">
+        <label for="participantGenderNew">Gênero</label>
         <select id="participantGenderNew">
-          <option value="">Selecione</option>
-          <option value="M">Homem</option>
-          <option value="F">Mulher</option>
+          <option value="M">Masculino</option>
+          <option value="F">Feminino</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="participantLevelNew">Nível</label>
+        <select id="participantLevelNew">
+          <option value="1">Nível 1</option>
+          <option value="2">Nível 2</option>
+          <option value="3" selected>Nível 3</option>
         </select>
       </div>
       <button class="ghost" id="addParticipantBtn" type="button" data-acao="adicionar-participante">Adicionar à competição</button>
@@ -247,6 +294,7 @@
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="armazenamento-local.js" defer></script>
+<script src="duplas-modelo2.js" defer></script>
 <script src="fila.js" defer></script>
 <script src="compartilhar.js" defer></script>
 <script src="sortear.js" defer></script>

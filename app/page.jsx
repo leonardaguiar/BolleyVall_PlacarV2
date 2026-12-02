@@ -89,6 +89,8 @@ export default function HomePage() {
           </div>
         </div>
       </div>
+      {/* regras da Dupla Modelo 2, usadas pelo fila.js ao encerrar a partida pelo placar */}
+      <Script src="/duplas-modelo2.js" strategy="afterInteractive" />
       <Script src="/fila.js" strategy="afterInteractive" />
       <Script src="/app.js" strategy="afterInteractive" />
     </>

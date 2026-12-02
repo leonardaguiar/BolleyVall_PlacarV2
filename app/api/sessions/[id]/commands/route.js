@@ -12,6 +12,7 @@ function bearerToken(request) {
 }
 
 const DATA_FIELDS = {
+  'snapshot.replace': ['actionType', 'plan', 'state'],
   'score.adjust': ['side', 'delta'],
   'teams.swapSides': [],
   'timer.toggle': [],

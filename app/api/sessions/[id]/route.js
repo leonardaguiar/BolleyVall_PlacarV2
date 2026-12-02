@@ -41,10 +41,16 @@ export async function GET(request, context) {
     const access = await authorize(request, id);
     if (!access) return json({ error: 'Acesso inválido ou expirado.' }, 401);
 
-    const session = await getSession(id);
+    const includeLastMatchBefore = access.role === 'organizer'
+      && new URL(request.url).searchParams.get('includeMatchBefore') === '1';
+    const session = await getSession(id, { includeLastMatchBefore });
     if (!session) return json({ error: 'Sala não encontrada.' }, 404);
     const control = await getControlState({ id, accessId: access.id, deviceId: request.headers.get('x-device-id') || '' });
-    return json({ ...session, role: access.role, control, shareOrigin: getShareOrigin(request) });
+    // os níveis dos jogadores não são enviados ao visualizador
+    const plan = access.role === 'viewer' && session.plan?.niveis
+      ? (({ niveis, ...rest }) => rest)(session.plan)
+      : session.plan;
+    return json({ ...session, plan, role: access.role, control, shareOrigin: getShareOrigin(request) });
   } catch (error) {
     if (error?.code === 'DATABASE_URL_MISSING') {
       return json({ error: 'Banco de dados não configurado no servidor.' }, 503);

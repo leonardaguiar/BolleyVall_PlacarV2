@@ -133,6 +133,11 @@ const Compartilhar = (function () {
       rodadas: texto(formulario.rodadas),
       maxHomens: texto(formulario.maxHomens),
       regraMax: formulario.regraMax === 'exato' ? 'exato' : 'ate',
+      jogadores: Array.isArray(formulario.jogadores)
+        ? formulario.jogadores.slice(0, 500)
+          .filter(p => p && typeof p.n === 'string' && p.n.trim())
+          .map(p => ({ n: p.n.trim().slice(0, 80), g: p.g === 'M' || p.g === 'F' ? p.g : null, nv: [1, 2, 3].includes(p.nv) ? p.nv : 3 }))
+        : undefined,
       todos: texto(formulario.todos),
       homens: texto(formulario.homens),
       mulheres: texto(formulario.mulheres)

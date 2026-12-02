@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import SyncManager from '../../sync-manager.jsx';
 import { readSharedSession, updateSharedSession } from '../../../lib/client/shared-session-storage.js';
+// Regras da Dupla Modelo 2, as mesmas usadas pela tela Sortear (public/duplas-modelo2.js)
+import DuplasModelo2 from '../../../public/duplas-modelo2.js';
 
 const NETWORK_TIMEOUT_MS = 8000;
 
@@ -43,11 +45,12 @@ function nextQueuedId(phase) {
   return phase.fila.splice(index < 0 ? 0 : index, 1)[0]?.id ?? null;
 }
 
-function advanceLocalQueue(phase, winnerId, loserId) {
+// maxGames: 2 com "Vencedor permanece" ligado; 1 quando desligado (o vencedor sai logo, atrás de quem perdeu)
+function advanceLocalQueue(phase, winnerId, loserId, maxGames = 2) {
   phase.fila ||= [];
   phase.sequencia ||= {};
   phase.fila.push({ id: loserId, jogou: true });
-  if (Number(phase.sequencia[winnerId] || 1) >= 2) {
+  if (Number(phase.sequencia[winnerId] || 1) >= maxGames) {
     phase.fila.push({ id: winnerId, jogou: true });
     const first = nextQueuedId(phase);
     const second = nextQueuedId(phase);
@@ -66,30 +69,481 @@ function advanceLocalQueue(phase, winnerId, loserId) {
   }
 }
 
-function projectLocalCommand(session, type, data) {
-  if (['match.correct', 'command.undo'].includes(type)) return null;
-  const next = structuredClone(session);
+const playerKey = name => String(name).trim().toLocaleLowerCase('pt-BR');
+const teamKey = team => (team || []).map(playerKey).sort().join('|');
+
+function ensureManagement(state, plan) {
+  state.gestao ||= { ausentes: [], stats: {}, mensagem: '' };
+  state.gestao.ausentes ||= [];
+  state.gestao.stats ||= {};
+  for (const person of plan.participantes || []) {
+    const key = playerKey(person.n);
+    state.gestao.stats[key] ||= { espera: 0, partidas: 0 };
+  }
+}
+
+function activePlayers(plan, state) {
+  ensureManagement(state, plan);
+  const absent = new Set(state.gestao.ausentes.map(playerKey));
+  return (plan.participantes || []).filter(person => !absent.has(playerKey(person.n)));
+}
+
+// "Vencedor permanece por mais uma partida": configuração única da competição (plan.configuracao.vencedorPermanece).
+// Planos antigos sem o campo contam como ligado. No trio rotativo com exatamente 6 pessoas disponíveis o vencedor sempre sai.
+function winnerStays(plan, state, phase) {
+  if (plan.configuracao?.vencedorPermanece === false) return false;
+  const rotatingTrio = phase.modelo2 ? phase.modelo2.tamanho === 3 : !!phase.rotativo;
+  return !(rotatingTrio && activePlayers(plan, state).length === 6);
+}
+
+function playerPriority(person, state) {
+  const stat = state.gestao.stats[playerKey(person.n)] || { espera: 0, partidas: 0 };
+  return (stat.espera || 0) * 100 - (stat.partidas || 0) * 4;
+}
+
+function combinationsOf(people, size, limit = 10000) {
+  const out = [];
+  (function visit(start, current) {
+    if (out.length >= limit) return;
+    if (current.length === size) { out.push(current.slice()); return; }
+    for (let i = start; i < people.length && out.length < limit; i++) {
+      current.push(people[i]); visit(i + 1, current); current.pop();
+    }
+  })(0, []);
+  return out;
+}
+
+function teamFits(team, size, config) {
+  if (team.length !== size || size !== 3 || !config?.cap) return team.length === size;
+  const men = team.filter(person => person.g === 'M').length;
+  return config.cap.exact ? men === config.cap.N : men <= config.cap.N;
+}
+
+function chooseTeams(people, size, count, config, state, { exclude = [], used = [], mixed = false } = {}) {
+  const reserved = new Set(exclude.map(playerKey));
+  const usedSet = new Set(used);
+  const pool = people.slice().sort(() => Math.random() - 0.5);
+  const candidates = combinationsOf(pool, size, size === 3 ? 20000 : 50000)
+    .filter(team => teamFits(team, size, config) && team.every(person => !reserved.has(playerKey(person.n))))
+    .map(team => {
+      const wait = team.reduce((sum, person) => sum + (state.gestao.stats[playerKey(person.n)]?.espera || 0), 0);
+      const score = team.reduce((sum, person) => sum + playerPriority(person, state), 0)
+        + (mixed && team.some(person => person.g === 'M') && team.some(person => person.g === 'F') ? 1000000 : 0)
+        + (usedSet.has(teamKey(team.map(person => person.n))) ? 0 : 1000000000)
+        + Math.random();
+      return { team, wait, score };
+    }).sort((a, b) => b.score - a.score);
+  if (count === 1) return candidates.length ? [candidates[0].team] : [];
+  for (let i = 0; i < candidates.length; i++) {
+    for (let j = i + 1; j < candidates.length; j++) {
+      const names = new Set(candidates[i].team.map(person => playerKey(person.n)));
+      if (candidates[j].team.some(person => names.has(playerKey(person.n)))) continue;
+      if (Math.abs(candidates[i].wait - candidates[j].wait) > 1000) continue;
+      return [candidates[i].team, candidates[j].team];
+    }
+  }
+  return candidates.length ? [candidates[0].team] : [];
+}
+
+// duplas que já venceram alguma partida (regra 6 da Dupla Modelo 2)
+function winningPairs(state) {
+  const keys = new Set();
+  for (const match of state.historico || []) {
+    if (Array.isArray(match.vencedores) && match.vencedores.length === 2) keys.add(DuplasModelo2.chaveDupla(match.vencedores));
+  }
+  return keys;
+}
+
+// Dupla Modelo 2: escolhe as duplas pelas prioridades combinadas (veja duplas-modelo2.js)
+function chooseModel2Pairs(plan, state, people, count, { exclude = [], used = [], mixed = false, opponent = null } = {}) {
+  const reserved = new Set(exclude.map(playerKey));
+  return DuplasModelo2.escolherDuplas({
+    pessoas: people.filter(person => !reserved.has(playerKey(person.n))),
+    quantas: count,
+    estatisticas: name => state.gestao.stats[playerKey(name)],
+    niveis: plan.niveis,
+    usadas: used,
+    vencedoras: winningPairs(state),
+    misto: mixed,
+    adversario: opponent
+  });
+}
+
+function addRuntimeTeam(phase, progress, team) {
+  const names = team.map(person => person.n);
+  let id = phase.times.findIndex(existing => teamKey(existing) === teamKey(names));
+  if (id < 0) { id = phase.times.length; phase.times.push(names); }
+  progress.sequencia ||= {};
+  progress.sequencia[id] = 0;
+  return id;
+}
+
+function updateWaitingStats(state, phase, progress) {
+  const onCourt = new Set((progress.quadra || []).flatMap(id => phase.times[id] || []).map(playerKey));
+  const absent = new Set((state.gestao.ausentes || []).map(playerKey));
+  for (const person of phase.rotativo?.jogadores || phase.modelo2?.jogadores || []) {
+    const key = playerKey(person.n);
+    if (absent.has(key)) continue;
+    const stat = state.gestao.stats[key] ||= { espera: 0, partidas: 0 };
+    if (onCourt.has(key)) { stat.espera = 0; stat.partidas += 1; }
+    else stat.espera = (stat.espera || 0) + 1;
+  }
+}
+
+function refreshModel2Metadata(plan, phase, state) {
+  const model = phase.modelo2;
+  if (!model) return;
+  const people = activePlayers(plan, state);
+  model.jogadores = people.map(person => ({ ...person }));
+  if (model.tamanho === 2) {
+    // duplas: com misto, só as mistas; sem pessoa repetida entre vizinhas, começando pela quadra
+    const progressNow = state.fases[state.faseAtual];
+    const onCourt = (progressNow?.quadra || []).map(id => phase.times[id] || []).filter(team => team.length === 2);
+    const possible = DuplasModelo2.gerarDuplasPossiveis(people, model.misto).map(team => team.map(person => person.n));
+    model.totalCombinacoes = DuplasModelo2.totalDeDuplas(people, model.misto);
+    model.combinacoesCompartilhadas = DuplasModelo2.ordenarListaReferencia(possible, onCourt).slice(0, 2000);
+  } else {
+    model.totalCombinacoes = people.length * (people.length - 1) * (people.length - 2) / 6;
+    model.combinacoesCompartilhadas = combinationsOf(people, model.tamanho, 2000)
+      .filter(team => teamFits(team, model.tamanho, { cap: model.cap }))
+      .map(team => team.map(person => person.n));
+  }
+  const progress = state.fases[state.faseAtual];
+  if (progress?.modelo2) progress.modelo2 = structuredClone(model);
+}
+
+function replenishModel2(plan, state, phase, progress) {
+  const model = phase.modelo2;
+  if (!model) return;
+  const people = activePlayers(plan, state);
+  const size = model.tamanho;
+  const onCourt = new Set(progress.quadra.flatMap(id => phase.times[id] || []).map(playerKey));
+  const inQueue = new Set(progress.fila.flatMap(item => phase.times[item.id] || []).map(playerKey));
+  const available = people.filter(person => !onCourt.has(playerKey(person.n)) && !inQueue.has(playerKey(person.n)));
+  const room = Math.min(2 - progress.fila.length, Math.floor(available.length / size));
+  if (room < 1) { refreshModel2Metadata(plan, phase, state); return; }
+  const usedByFormat = model.usadasPorFormato || (model.usadasPorFormato = { [size]: (model.usadas || []).slice() });
+  model.usadas = usedByFormat[String(size)] ||= [];
+  const opponent = progress.fila.length === 1 ? (phase.times[progress.fila[0].id] || null) : null;
+  const teams = size === 2
+    ? chooseModel2Pairs(plan, state, available, room, { mixed: model.misto, used: model.usadas, opponent })
+    : chooseTeams(available, size, room, { cap: model.cap }, state, { mixed: model.misto, used: model.usadas });
+  teams.forEach(team => progress.fila.push({ id: addRuntimeTeam(phase, progress, team), jogou: false }));
+  refreshModel2Metadata(plan, phase, state);
+}
+
+function getTwoCompatible(progress, phase, againstId = null) {
+  const team = id => new Set((phase.times[id] || []).map(playerKey));
+  const firstSet = againstId === null ? null : team(againstId);
+  const a = progress.fila.findIndex(item => !item.jogou && (!firstSet || !(phase.times[item.id] || []).some(name => firstSet.has(playerKey(name)))));
+  if (a < 0) return null;
+  const first = progress.fila[a];
+  const firstNames = team(first.id);
+  let b = progress.fila.findIndex((item, index) => index !== a && !item.jogou && !(phase.times[item.id] || []).some(name => firstNames.has(playerKey(name))));
+  if (b < 0) {
+    progress.fila.forEach(item => { item.jogou = false; });
+    b = progress.fila.findIndex((item, index) => index !== a && !(phase.times[item.id] || []).some(name => firstNames.has(playerKey(name))));
+  }
+  if (b < 0) return null;
+  const second = progress.fila[b];
+  progress.fila = progress.fila.filter((_, index) => index !== a && index !== b);
+  return [first.id, second.id];
+}
+
+function getOneCompatible(progress, phase, againstId) {
+  const against = new Set((phase.times[againstId] || []).map(playerKey));
+  let index = progress.fila.findIndex(item => !item.jogou
+    && !(phase.times[item.id] || []).some(name => against.has(playerKey(name))));
+  if (index < 0) {
+    progress.fila.forEach(item => { item.jogou = false; });
+    index = progress.fila.findIndex(item => !(phase.times[item.id] || []).some(name => against.has(playerKey(name))));
+  }
+  return index < 0 ? null : progress.fila.splice(index, 1)[0].id;
+}
+
+function rebuildAfterRosterChange(plan, state, phase, progress, redrawCourt = false) {
+  const config = plan.configuracao || {};
+  const people = activePlayers(plan, state);
+  const model2 = phase.modelo2;
+  const rotating = phase.rotativo;
+  if (model2) {
+    progress.fila = [];
+    if (model2.tamanho === 3 && people.length < 6) {
+      const usedByFormat = model2.usadasPorFormato || (model2.usadasPorFormato = { '3': (model2.usadas || []).slice() });
+      usedByFormat['3'] = (model2.usadas || []).slice();
+      usedByFormat['2'] ||= [];
+      plan.tamanho = 2; plan.unit = 'Dupla';
+      plan.configuracao.tamanho = 2; plan.configuracao.tipo = 'dupla-dinamica-modelo2';
+      model2.tamanho = 2; model2.usadas = usedByFormat['2']; model2.cap = null;
+    }
+    // a permanência do vencedor não é mais gravada aqui: vem de winnerStays (configuração única)
+    if (redrawCourt) {
+      const teams = model2.tamanho === 2
+        ? chooseModel2Pairs(plan, state, people, 2, { mixed: model2.misto, used: model2.usadas || [] })
+        : chooseTeams(people, model2.tamanho, 2, { cap: model2.cap }, state, { mixed: model2.misto, used: model2.usadas || [] });
+      if (teams.length < 2) { progress.bloqueada = true; return; }
+      progress.quadra = teams.map(team => addRuntimeTeam(phase, progress, team));
+      progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+      progress.bloqueada = false;
+    }
+    if (people.length >= model2.tamanho * 2 && progress.quadra.every(id => (phase.times[id] || []).length === model2.tamanho)) progress.bloqueada = false;
+    replenishModel2(plan, state, phase, progress);
+    return;
+  }
+  if (rotating) {
+    rotating.jogadores = people.map(person => ({ ...person }));
+    rotating.totalCombinacoes = people.length * (people.length - 1) * (people.length - 2) / 6;
+    if (people.length < 6) {
+      plan.tamanho = 2; plan.unit = 'Dupla';
+      config.tipo = 'dupla-dinamica';
+      phase.rotativo = null;
+      phase.dinamico = true;
+      if (redrawCourt) {
+        const teams = chooseTeams(people, 2, 2, {}, state, { mixed: config.misto });
+        if (teams.length < 2) { progress.bloqueada = true; return; }
+        progress.quadra = teams.map(team => addRuntimeTeam(phase, progress, team));
+        progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+      }
+      progress.bloqueada = false;
+      progress.fila = [];
+      return;
+    }
+    progress.bloqueada = false;
+    const teamSize = 3;
+    if (people.length % 3 === 0 && rotating.totalCombinacoes <= 2000) {
+      rotating.modo = 'completo';
+      const court = new Set(progress.quadra.map(id => teamKey(phase.times[id] || [])));
+      const combos = combinationsOf(people, teamSize, 2000).filter(team => teamFits(team, teamSize, config) && !court.has(teamKey(team.map(person => person.n))));
+      progress.fila = combos.map(team => ({ id: addRuntimeTeam(phase, progress, team), jogou: false }));
+    } else {
+      rotating.modo = 'reservas';
+      progress.fila = [];
+    }
+    return;
+  }
+  if (plan.tamanho === 3 && people.length < 6) {
+    plan.tamanho = 2; plan.unit = 'Dupla';
+    config.tamanho = 2; config.tipo = 'dupla-dinamica';
+    phase.rotativo = null; phase.dinamico = true;
+  }
+  const size = plan.tamanho || 2;
+  const courtNames = new Set(redrawCourt ? [] : progress.quadra.flatMap(id => phase.times[id] || []).map(playerKey));
+  const available = people.filter(person => !courtNames.has(playerKey(person.n)));
+  progress.fila = [];
+  if (redrawCourt) {
+    const teams = chooseTeams(people, size, 2, config, state, { mixed: config.misto });
+    if (teams.length < 2) { progress.bloqueada = true; return; }
+    progress.quadra = teams.map(team => addRuntimeTeam(phase, progress, team));
+    progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+    progress.bloqueada = false;
+  }
+  if (phase.dinamico || ['dupla-dinamica', 'dupla-dinamica-modelo2'].includes(config.tipo)) {
+    const inCourt = new Set(progress.quadra.flatMap(id => phase.times[id] || []).map(playerKey));
+    const candidates = combinationsOf(people, size, 2000).filter(team => teamFits(team, size, config)
+      && !team.every(person => inCourt.has(playerKey(person.n))));
+    candidates.forEach(team => progress.fila.push({ id: addRuntimeTeam(phase, progress, team), jogou: false }));
+  } else {
+    for (let i = 0; i + size <= available.length; i += size) {
+      progress.fila.push({ id: addRuntimeTeam(phase, progress, available.slice(i, i + size)), jogou: false });
+    }
+  }
+}
+
+function finishLocalMatch(next, phase, progress, winnerSide) {
   const state = next.state;
-  const phase = next.plan?.fases?.[state?.faseAtual];
+  const score = state.placar;
+  const winnerId = progress.quadra[winnerSide - 1];
+  const loserId = progress.quadra[winnerSide === 1 ? 1 : 0];
+  const teamA = phase.times[progress.quadra[0]], teamB = phase.times[progress.quadra[1]];
+  if (!Array.isArray(teamA) || !Array.isArray(teamB)) return false;
+  ensureManagement(state, next.plan);
+  const absent = new Set(state.gestao.ausentes.map(playerKey));
+  const winner = (phase.times[winnerId] || []).filter(name => !absent.has(playerKey(name)));
+  const loser = (phase.times[loserId] || []).filter(name => !absent.has(playerKey(name)));
+  const number = Number(progress.jogos || 0) + 1;
+  progress.jogos = number;
+  state.historico ||= [];
+  state.historico.push({
+    matchId: createDeviceId(), phaseIndex: state.faseAtual, titulo: phase.titulo, numero: number,
+    vencedor: winner.length ? winner.join(' + ') : 'sem participantes presentes',
+    perdedor: loser.length ? loser.join(' + ') : 'sem participantes presentes',
+    vencedores: winner, perdedores: loser, teams: [teamA.slice(), teamB.slice()],
+    scoreA: score.a, scoreB: score.b, winnerSide
+  });
+  updateWaitingStats(state, phase, progress);
+  if (activePlayers(next.plan, state).length < 4) {
+    progress.fila = [];
+    progress.bloqueada = true;
+    state.gestao.mensagem = 'Resultado registrado. Não é possível montar novas partidas com menos de quatro pessoas disponíveis.';
+    state.placar = { ...score, a: 0, b: 0, seconds: 0, running: false, startedAt: null };
+    return true;
+  }
+  if (phase.modo === 'jogo') {
+    progress.vencedor = winnerId;
+    if (state.faseAtual < next.plan.fases.length - 1) state.faseAtual += 1;
+    return true;
+  }
+
+  const model = phase.modelo2;
+  const rotating = phase.rotativo;
+  if (model) {
+    const size = model.tamanho;
+    const usedByFormat = model.usadasPorFormato || (model.usadasPorFormato = { [size]: (model.usadas || []).slice() });
+    model.usadas = usedByFormat[String(size)] ||= [];
+    for (const id of progress.quadra) {
+      const signature = teamKey(phase.times[id] || []);
+      if (signature && !model.usadas.includes(signature)) model.usadas.push(signature);
+    }
+    const legacyPending = progress.mudancaFormatoPendente;
+    const pendingTarget = state.gestao.mudancaFormatoPendente
+      || (legacyPending && typeof legacyPending === 'object'
+        ? (legacyPending.tamanho === 3 ? 'trios' : 'duplas')
+        : null);
+    if (pendingTarget) {
+      const target = pendingTarget;
+      const oldKey = String(size);
+      usedByFormat[oldKey] = model.usadas.slice();
+      const nextSize = target === 'trios' ? 3 : 2;
+      const nextKey = String(nextSize);
+      usedByFormat[nextKey] ||= [];
+      next.plan.tamanho = nextSize;
+      next.plan.unit = nextSize === 3 ? 'Trio' : 'Dupla';
+      next.plan.configuracao.tamanho = nextSize;
+      next.plan.configuracao.tipo = nextSize === 3 ? 'trio-rotativo-modelo2' : 'dupla-dinamica-modelo2';
+      if (nextSize === 3) next.plan.configuracao.tipoTrioOriginal = 'trio-rotativo-modelo2';
+      model.tamanho = nextSize; model.usadas = usedByFormat[nextKey];
+      model.cap = nextSize === 3 ? next.plan.configuracao.cap || null : null;
+      state.gestao.mudancaFormatoPendente = null;
+      delete progress.mudancaFormatoPendente;
+      progress.fila = [];
+      rebuildAfterRosterChange(next.plan, state, phase, progress, true);
+      state.gestao.mensagem = progress.bloqueada
+        ? 'O formato foi atualizado, mas não foi possível montar as próximas equipes.'
+        : 'A próxima partida já foi refeita em ' + (nextSize === 3 ? 'trios.' : 'duplas.');
+    } else {
+      const stays = winnerStays(next.plan, state, phase) && Number(progress.sequencia[winnerId] || 1) < 2;
+      const prepared = progress.fila.map(item => item.id);
+      progress.fila = [];
+      if (stays) {
+        let challenger = prepared.shift();
+        if (challenger === undefined) {
+          const winnerNames = phase.times[winnerId] || [];
+          const team = size === 2
+            ? chooseModel2Pairs(next.plan, state, activePlayers(next.plan, state), 1, { exclude: winnerNames, mixed: model.misto, used: model.usadas, opponent: winnerNames })
+            : chooseTeams(activePlayers(next.plan, state), size, 1, { cap: model.cap }, state, { exclude: winnerNames, mixed: model.misto, used: model.usadas });
+          if (team.length) challenger = addRuntimeTeam(phase, progress, team[0]);
+        }
+        if (challenger !== undefined) {
+          progress.quadra = [winnerId, challenger];
+          progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
+          progress.sequencia[challenger] = 1;
+          prepared.forEach(id => progress.fila.push({ id, jogou: false }));
+        } else progress.bloqueada = true;
+      } else {
+        let nextTeams = prepared.slice(0, 2);
+        while (nextTeams.length < 2) {
+          const reserved = nextTeams.flatMap(id => phase.times[id] || []);
+          const opponent = nextTeams.length === 1 ? reserved : null;
+          const chosen = size === 2
+            ? chooseModel2Pairs(next.plan, state, activePlayers(next.plan, state), 2 - nextTeams.length, { exclude: reserved, mixed: model.misto, used: model.usadas, opponent })
+            : chooseTeams(activePlayers(next.plan, state), size, 2 - nextTeams.length, { cap: model.cap }, state, { exclude: reserved, mixed: model.misto, used: model.usadas });
+          if (!chosen.length) break;
+          const before = nextTeams.length;
+          chosen.forEach(team => nextTeams.push(addRuntimeTeam(phase, progress, team)));
+          if (nextTeams.length === before) break;
+        }
+        if (nextTeams.length < 2) progress.bloqueada = true;
+        else {
+          progress.quadra = nextTeams.slice(0, 2);
+          progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+          prepared.slice(2).forEach(id => progress.fila.push({ id, jogou: false }));
+          progress.bloqueada = false;
+        }
+      }
+      replenishModel2(next.plan, state, phase, progress);
+    }
+  } else if (rotating?.modo === 'reservas') {
+    const people = activePlayers(next.plan, state);
+    const stays = winnerStays(next.plan, state, phase) && Number(progress.sequencia[winnerId] || 1) < 2;
+    let teams = [];
+    if (stays) teams = chooseTeams(people, 3, 1, next.plan.configuracao, state, { exclude: phase.times[winnerId] || [], mixed: rotating.misto });
+    if (stays && teams.length) {
+      const challenger = addRuntimeTeam(phase, progress, teams[0]);
+      progress.quadra = [winnerId, challenger];
+      progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
+      progress.sequencia[challenger] = 1;
+    } else {
+      teams = chooseTeams(people, 3, 2, next.plan.configuracao, state, { mixed: rotating.misto });
+      if (teams.length < 2) progress.bloqueada = true;
+      else {
+        progress.quadra = teams.map(team => addRuntimeTeam(phase, progress, team));
+        progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+        progress.bloqueada = false;
+      }
+    }
+  } else if (rotating) {
+    progress.fila ||= [];
+    progress.fila.push({ id: loserId, jogou: true });
+    const maxGames = winnerStays(next.plan, state, phase) ? 2 : 1;
+    const winnerLeaves = Number(progress.sequencia[winnerId] || 1) >= maxGames;
+    if (winnerLeaves) progress.fila.push({ id: winnerId, jogou: true });
+    if (!winnerLeaves) {
+      const challenger = getOneCompatible(progress, phase, winnerId);
+      if (challenger !== null) {
+        progress.quadra = [winnerId, challenger];
+        progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
+        progress.sequencia[challenger] = 1;
+      } else rebuildAfterRosterChange(next.plan, state, phase, progress, true);
+    } else {
+      const nextIds = getTwoCompatible(progress, phase);
+      if (nextIds) {
+        progress.quadra = nextIds;
+        nextIds.forEach(id => { progress.sequencia[id] = 1; });
+      } else rebuildAfterRosterChange(next.plan, state, phase, progress, true);
+    }
+  } else {
+    advanceLocalQueue(progress, winnerId, loserId, winnerStays(next.plan, state, phase) ? 2 : 1);
+  }
+  state.placar = { ...score, a: 0, b: 0, seconds: 0, running: false, startedAt: null };
+  if (progress.bloqueada && !state.gestao.mensagem) {
+    state.gestao.mensagem = 'Resultado registrado. Não foi possível montar os próximos times; reative ou adicione participantes para continuar.';
+  }
+  return true;
+}
+
+function projectLocalCommand(session, type, data) {
+  if (type === 'match.correct') {
+    const previous = data.beforeState || session.lastCommand?.beforeState;
+    const beforePlan = data.beforePlan || session.lastCommand?.beforePlan || session.plan;
+    const lastMatch = session.state?.historico?.at(-1);
+    if (!previous || !beforePlan || !lastMatch || ![1, 2].includes(lastMatch.winnerSide)) return null;
+    const corrected = structuredClone(session);
+    corrected.plan = structuredClone(beforePlan);
+    corrected.state = structuredClone(previous);
+    const phase = corrected.plan.fases[corrected.state.faseAtual];
+    const progress = corrected.state.fases[corrected.state.faseAtual];
+    if (!phase || !progress || !finishLocalMatch(corrected, phase, progress, lastMatch.winnerSide === 1 ? 2 : 1)) return null;
+    return corrected;
+  }
+  const next = structuredClone(session);
+  const plan = next.plan;
+  const state = next.state;
+  const phase = plan?.fases?.[state?.faseAtual];
   const progress = state?.fases?.[state?.faseAtual];
   if (!phase || !progress) return null;
+  ensureManagement(state, plan);
   const score = state.placar ||= {};
   score.a = Number.isInteger(score.a) && score.a >= 0 ? score.a : 0;
   score.b = Number.isInteger(score.b) && score.b >= 0 ? score.b : 0;
   const ongoing = phase.modo !== 'jogo' || progress.vencedor === null || progress.vencedor === undefined;
+  const players = activePlayers(plan, state);
 
   if (type === 'score.adjust' && ongoing && ['a', 'b'].includes(data.side) && [-1, 1].includes(data.delta)) {
     score[data.side] = Math.max(0, score[data.side] + data.delta);
     if (!score.running) { score.running = true; score.startedAt = new Date().toISOString(); }
   } else if (type === 'timer.toggle' && ongoing) {
-    if (score.running) {
-      score.seconds = elapsedSeconds(score);
-      score.running = false;
-      score.startedAt = null;
-    } else {
-      score.running = true;
-      score.startedAt = new Date().toISOString();
-    }
+    if (score.running) { score.seconds = elapsedSeconds(score); score.running = false; score.startedAt = null; }
+    else { score.running = true; score.startedAt = new Date().toISOString(); }
   } else if (type === 'teams.swapSides' && ongoing && progress.quadra?.length === 2) {
     [progress.quadra[0], progress.quadra[1]] = [progress.quadra[1], progress.quadra[0]];
     [score.a, score.b] = [score.b, score.a];
@@ -99,35 +553,92 @@ function projectLocalCommand(session, type, data) {
   } else if (['queue.skip', 'queue.togglePlayed'].includes(type) && ongoing && phase.modo === 'fila' && Number.isInteger(data.teamId)) {
     const item = progress.fila?.find(row => row.id === data.teamId);
     if (item && type === 'queue.togglePlayed') item.jogou = !item.jogou;
-    else if (item) {
-      progress.fila.splice(progress.fila.indexOf(item), 1);
-      item.jogou = false;
-      progress.fila.push(item);
-    }
+    else if (item) { progress.fila.splice(progress.fila.indexOf(item), 1); item.jogou = false; progress.fila.push(item); }
   } else if (type === 'match.finish' && ongoing && score.a !== score.b) {
-    const winnerSide = score.a > score.b ? 1 : 2;
-    const winnerId = progress.quadra?.[winnerSide - 1];
-    const loserId = progress.quadra?.[winnerSide === 1 ? 1 : 0];
-    const teamA = phase.times?.[progress.quadra?.[0]];
-    const teamB = phase.times?.[progress.quadra?.[1]];
-    const winner = phase.times?.[winnerId];
-    const loser = phase.times?.[loserId];
-    if (!Array.isArray(teamA) || !Array.isArray(teamB) || !Array.isArray(winner) || !Array.isArray(loser)) return null;
-    const number = Number(progress.jogos || 0) + 1;
-    progress.jogos = number;
-    state.historico ||= [];
-    state.historico.push({
-      matchId: createDeviceId(), phaseIndex: state.faseAtual, titulo: phase.titulo, numero: number,
-      vencedor: winner.join(' + '), perdedor: loser.join(' + '), vencedores: winner, perdedores: loser,
-      teams: [teamA, teamB], scoreA: score.a, scoreB: score.b, winnerSide
-    });
-    if (phase.modo === 'jogo') {
-      progress.vencedor = winnerId;
-      if (state.faseAtual < next.plan.fases.length - 1) state.faseAtual += 1;
-    } else {
-      advanceLocalQueue(progress, winnerId, loserId);
+    const ok = finishLocalMatch(next, phase, progress, score.a > score.b ? 1 : 2);
+    if (!ok) return null;
+  } else if (type === 'format.change' && phase.modelo2 && ['trios', 'duplas'].includes(data.format)) {
+    if (state.gestao.mudancaFormatoPendente === data.format) state.gestao.mudancaFormatoPendente = null;
+    else {
+      const size = data.format === 'trios' ? 3 : 2;
+      if (players.length < size * 2) return null;
+      state.gestao.mudancaFormatoPendente = data.format;
     }
-    state.placar = { ...score, a: 0, b: 0, seconds: 0, running: false, startedAt: null };
+  } else if (type === 'participant.absent' && plan.participantes?.some(person => playerKey(person.n) === playerKey(data.name))) {
+    const person = plan.participantes.find(item => playerKey(item.n) === playerKey(data.name));
+    if (!state.gestao.ausentes.some(name => playerKey(name) === playerKey(person.n))) state.gestao.ausentes.push(person.n);
+    const currentNames = progress.quadra.flatMap(id => phase.times[id] || []);
+    const missing = currentNames.filter(name => state.gestao.ausentes.some(absent => playerKey(absent) === playerKey(name)));
+    const occupied = new Set(currentNames.map(playerKey));
+    const availableNow = activePlayers(plan, state);
+    const reserves = availableNow.filter(item => !occupied.has(playerKey(item.n))).sort((a, b) => playerPriority(b, state) - playerPriority(a, state));
+    const size = (phase.times[progress.quadra[0]] || []).length;
+    if (size === 3 && (availableNow.length < 6 || reserves.length < missing.length)) {
+      rebuildAfterRosterChange(plan, state, phase, progress, true);
+      state.gestao.mensagem = availableNow.length < 4
+        ? 'Não é possível montar partidas com menos de quatro pessoas disponíveis.'
+        : 'Não foi possível manter dois trios completos; a partida foi refeita em duplas.';
+    } else {
+      let reserveIndex = 0;
+      const notReplaced = [];
+      for (const id of progress.quadra) {
+        phase.times[id] = (phase.times[id] || []).map(name => {
+          if (!state.gestao.ausentes.some(absent => playerKey(absent) === playerKey(name))) return name;
+          const replacement = reserves[reserveIndex++];
+          if (!replacement) { notReplaced.push(name); return name; }
+          return replacement.n;
+        });
+      }
+      rebuildAfterRosterChange(plan, state, phase, progress, false);
+      state.gestao.mensagem = notReplaced.length ? 'Sem reservas suficientes; '+notReplaced.join(', ')+' permanece apenas nesta partida e não conta no histórico ou ranking.' : 'Ausência registrada; os próximos sorteios foram atualizados.';
+      if (availableNow.length < 4) {
+        progress.semProximasPartidas = true;
+        state.gestao.mensagem += ' Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.';
+      }
+    }
+  } else if (type === 'participant.reactivate' && plan.participantes?.some(person => playerKey(person.n) === playerKey(data.name))) {
+    state.gestao.ausentes = state.gestao.ausentes.filter(name => playerKey(name) !== playerKey(data.name));
+    const stats = state.gestao.stats[playerKey(data.name)]; if (stats) stats.espera = 0;
+    rebuildAfterRosterChange(plan, state, phase, progress, false);
+    state.gestao.mensagem = 'Participante reativado para os próximos sorteios.';
+  } else if (type === 'participant.add' && typeof data.name === 'string' && data.name.trim()
+      && !plan.participantes?.some(person => playerKey(person.n) === playerKey(data.name))) {
+    const name = data.name.trim();
+    if (plan.configuracao?.misto && !['M', 'F'].includes(data.gender)) return null;
+    plan.participantes ||= [];
+    plan.participantes.push({ n: name, g: ['M', 'F'].includes(data.gender) ? data.gender : null });
+    if (data.level !== undefined) {
+      plan.niveis ||= {};
+      plan.niveis[playerKey(name)] = DuplasModelo2.nivelValido(data.level);
+    }
+    state.gestao.stats[playerKey(name)] = { espera: 0, partidas: 0 };
+    const currentNames = progress.quadra.flatMap(id => phase.times[id] || []);
+    const missing = currentNames.filter(current => state.gestao.ausentes.some(absent => playerKey(absent) === playerKey(current)));
+    const size = (phase.times[progress.quadra[0]] || []).length;
+    const occupied = new Set(currentNames.map(playerKey));
+    const reserves = activePlayers(plan, state).filter(person => !occupied.has(playerKey(person.n)))
+      .sort((a, b) => playerPriority(b, state) - playerPriority(a, state));
+    if (missing.length && size === 3 && (activePlayers(plan, state).length < 6 || reserves.length < missing.length)) {
+      rebuildAfterRosterChange(plan, state, phase, progress, true);
+      state.gestao.mensagem = 'Pessoa adicionada. Não foi possível manter dois trios completos; a partida foi refeita em duplas.';
+    } else {
+      let reserveIndex = 0;
+      const unfilled = [];
+      for (const id of progress.quadra) {
+        phase.times[id] = (phase.times[id] || []).map(current => {
+          if (!state.gestao.ausentes.some(absent => playerKey(absent) === playerKey(current))) return current;
+          const reserve = reserves[reserveIndex++];
+          if (!reserve) { unfilled.push(current); return current; }
+          return reserve.n;
+        });
+      }
+      rebuildAfterRosterChange(plan, state, phase, progress, false);
+      state.gestao.mensagem = unfilled.length
+        ? 'Pessoa adicionada. Sem reservas suficientes para substituir '+unfilled.join(', ')+' nesta partida.'
+        : missing.length ? 'Pessoa adicionada e usada para cobrir uma ausência na partida atual.' : name+' foi adicionado e entra nas próximas partidas.';
+    }
+  } else if (type === 'command.undo') {
+    return null;
   } else {
     return null;
   }
@@ -196,7 +707,7 @@ export default function SharedSessionPage() {
     }
     remoteRevisionRef.current = remote.revision;
     const local = sessionRef.current;
-    const merged = { ...remote, state: local?.state || remote.state };
+    const merged = { ...remote, plan: local?.plan || remote.plan, state: local?.state || remote.state };
     sessionRef.current = merged;
     setSession(merged);
     persistLocalState(merged);
@@ -458,6 +969,7 @@ export default function SharedSessionPage() {
     && ['organizer', 'operator'].includes(session.role);
   const canControl = hasLease
     && !controlBusy
+    && !progress?.bloqueada
     && !(phase?.modo === 'jogo' && progress?.vencedor !== null && progress?.vencedor !== undefined);
   const canOrganize = hasLease && connection === 'connected' && session.role === 'organizer';
   const canCorrectLatest = canOrganize && session?.lastCommand?.type === 'match.finish'
@@ -511,9 +1023,14 @@ export default function SharedSessionPage() {
       return;
     }
     if (type === 'match.finish' && current.state?.placar?.a === current.state?.placar?.b) return;
-    const command = { commandId: createDeviceId(), type, data };
-    queueRef.current = [...queueRef.current, command];
     const projected = projectLocalCommand(current, type, data);
+    const commandId = createDeviceId();
+    const planChanged = projected && JSON.stringify(projected.plan) !== JSON.stringify(current.plan);
+    const command = projected
+      ? { commandId, type: 'snapshot.replace', data: { actionType: type, ...(planChanged ? { plan: projected.plan } : {}), state: projected.state } }
+      : { commandId, type, data };
+    if (!projected && !['match.correct', 'command.undo'].includes(type)) return;
+    queueRef.current = [...queueRef.current, command];
     let saved;
     if (projected) {
       projected.revision = remoteRevisionRef.current;
@@ -556,8 +1073,20 @@ export default function SharedSessionPage() {
     if (canControl) setPendingConfirmation({ type: 'match.finish', message: 'Encerrar a partida? O time com mais pontos será registrado como vencedor.' });
   }
 
-  function correctLatestResult() {
-    if (canCorrectLatest) setPendingConfirmation({ type: 'match.correct', message: 'Corrigir o último resultado e trocar o vencedor registrado?' });
+  async function correctLatestResult() {
+    if (!canCorrectLatest || !accessToken) return;
+    setControlBusy(true);
+    try {
+      const { response, data } = await fetchJsonWithTimeout(`/api/sessions/${id}?includeMatchBefore=1`, {
+        headers: { Authorization: `Bearer ${accessToken}`, 'X-Device-Id': deviceId }, cache: 'no-store'
+      }, requestsRef);
+      if (!response.ok || !data.lastCommand?.beforeState) throw new Error(data.error || 'Não foi possível carregar o estado anterior à partida.');
+      setPendingConfirmation({
+        type: 'match.correct', data: { beforeState: data.lastCommand.beforeState, beforePlan: data.lastCommand.beforePlan },
+        message: 'Corrigir o último resultado e trocar o vencedor registrado?'
+      });
+    } catch (cause) { setControlMessage(cause.message); }
+    finally { setControlBusy(false); }
   }
 
   function undoLastAction() {
@@ -568,7 +1097,7 @@ export default function SharedSessionPage() {
     const action = pendingConfirmation?.type;
     setPendingConfirmation(null);
     if (action === 'competition.finish') finishCompetition();
-    else if (action) sendCommand(action);
+    else if (action) sendCommand(action, pendingConfirmation?.data || {});
   }
   const controlLabel = !control
     ? 'Verificando controle…'
@@ -604,7 +1133,9 @@ export default function SharedSessionPage() {
         <button className={`timer${score.running ? ' running' : ''}`} type="button" aria-label="Cronômetro" disabled={!canControl} onClick={() => sendCommand('timer.toggle')}>
           {minutesText}:{secondsText}
         </button>
-        <a className="draw-btn" href={`/sortear.html?visualizador=${id}#visualizador=${encodeURIComponent(accessToken)}`}>Sortear time</a>
+        <a className="draw-btn" href={session.role === 'organizer'
+          ? `/sortear.html?organizador=${id}#organizador=${encodeURIComponent(accessToken)}`
+          : `/sortear.html?visualizador=${id}#visualizador=${encodeURIComponent(accessToken)}`}>Sortear time</a>
       </div>
       <div className="name-block b"><div className="team-name b">{teams[1] || score.nameB || 'Time 2'}</div></div>
     </header>
@@ -636,11 +1167,13 @@ export default function SharedSessionPage() {
         <div className="shared-progress-content">
           <section>
             <h2>Fila</h2>
-            {queue.length ? <ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>Sem times aguardando.</p>}
+            {queue.length ? <ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>Sem times aguardando.</p>}
+            {session.state?.gestao?.mensagem && <p className="shared-room-status" role="status">{session.state.gestao.mensagem}</p>}
           </section>
           {session.role === 'organizer' && <section className="shared-organizer-actions">
             <h2>Controle e ações</h2>
             <p>{controlLabel}</p>
+            <a className="shared-inline-action" href={`/sortear.html?organizador=${id}#organizador=${encodeURIComponent(accessToken)}`}>Gerenciar fila e participantes no Sortear</a>
             {session.status === 'active' && (!control?.held || (control?.takeoverAvailable && !control?.ownedByThisDevice)) && (
               <button className="shared-inline-action" type="button" disabled={connection !== 'connected' || controlBusy || !accessToken || !deviceId} onClick={() => controlAction('claim')}>Assumir controle</button>
             )}

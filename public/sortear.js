@@ -1,17 +1,19 @@
 (function(){
   const $ = id => document.getElementById(id);
   const mixed = $('mixed'), trio = $('trio'), fixed = $('fixed'), dynamic = $('dynamic'), dynamicModel2 = $('dynamicModel2');
-  const winnerStays = $('winnerStays');
   let lines = [];
   let currentPlan = null;   // dados estruturados do sorteio, usados pelo acompanhamento (fila.js)
   let sharedViewerContext = null;
+  let sharedOrganizerContext = null;
   let sharedViewerPoll = null;
   let sharedViewerRequestActive = false;
+  let sharedRevision = 0;
+  let sharedControl = null;
+  let sharedPendingSnapshots = [];
+  let sharedSnapshotSending = false;
 
   // ---------- interface ----------
   function syncUI(){
-    $('boxAll').hidden = mixed.checked;
-    $('boxMixed').hidden = !mixed.checked;
     fixed.disabled = dynamic.disabled = dynamicModel2.disabled = trio.checked;
     $('modeRow').classList.toggle('off', trio.checked);
     $('trioModeBox').hidden = !trio.checked;
@@ -20,7 +22,6 @@
     const modelo2 = trio.checked ? modoTrio === 'rotativo-modelo2' : dynamicModel2.checked;
     $('rounds').disabled = rotativo || modelo2;
     $('rounds').parentElement.classList.toggle('off', rotativo || modelo2);
-    $('stayRow').hidden = !rotativo;
     atualizarPessoasEControles();
   }
   function atualizarModeloDupla(){
@@ -35,30 +36,129 @@
   mixed.addEventListener('change', syncUI);
   trio.addEventListener('change', syncUI);
   document.querySelectorAll('input[name="trioMode"]').forEach(el=>el.addEventListener('change', syncUI));
-  ['namesAll','namesM','namesF'].forEach(id=>$(id).addEventListener('input', atualizarPessoasEControles));
+
+  // ---------- lista de jogadores (nome, gênero e nível) ----------
+  let jogadores = [];   // [{ n: nome, g: 'M' | 'F' | null, nv: 1 | 2 | 3 }]
+  const NOME_GENERO = { M: 'Masculino', F: 'Feminino' };
+  // gênero marcado nos botões de opção do campo de inclusão
+  const generoEscolhido = () => document.querySelector('input[name="playerGenderNew"]:checked')?.value || 'M';
+
+  function mostrarMensagemJogadores(texto){
+    $('playerMsg').textContent = texto || '';
+    $('playerMsg').hidden = !texto;
+  }
+
+  function jaExisteJogador(nome){
+    const chave = nome.toLocaleLowerCase('pt-BR');
+    return jogadores.some(p => p.n.toLocaleLowerCase('pt-BR') === chave);
+  }
+
+  // adiciona uma pessoa; devolve false se o nome já estiver na lista
+  function adicionarJogador(nome, genero, nivel){
+    const limpo = String(nome || '').trim().slice(0, 80);
+    if(!limpo || jaExisteJogador(limpo)) return false;
+    jogadores.push({ n: limpo, g: genero === 'M' || genero === 'F' ? genero : null, nv: DuplasModelo2.nivelValido(nivel) });
+    return true;
+  }
+
+  function criarSelect(opcoes, valor, rotulo){
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', rotulo);
+    opcoes.forEach(([v, texto]) => {
+      const opcao = document.createElement('option');
+      opcao.value = v; opcao.textContent = texto;
+      if(String(v) === String(valor)) opcao.selected = true;
+      select.appendChild(opcao);
+    });
+    return select;
+  }
+
+  function renderizarJogadores(){
+    const lista = $('playerList');
+    lista.innerHTML = '';
+    jogadores.forEach((p, indice) => {
+      const linha = document.createElement('div');
+      linha.className = 'jogador';
+      const nome = document.createElement('div');
+      nome.className = 'nome';
+      nome.textContent = p.n;
+      linha.appendChild(nome);
+
+      // pessoas coladas começam sem gênero: a opção "Gênero?" some depois de escolhida
+      const opcoesGenero = (p.g ? [] : [['', 'Gênero?']]).concat([['M', NOME_GENERO.M], ['F', NOME_GENERO.F]]);
+      const genero = criarSelect(opcoesGenero, p.g || '', 'Gênero de ' + p.n);
+      genero.addEventListener('change', () => { p.g = genero.value || null; renderizarJogadores(); });
+      linha.appendChild(genero);
+
+      const nivel = criarSelect([[1, 'Nível 1'], [2, 'Nível 2'], [3, 'Nível 3']], p.nv, 'Nível de ' + p.n);
+      nivel.addEventListener('change', () => { p.nv = DuplasModelo2.nivelValido(nivel.value); });
+      linha.appendChild(nivel);
+
+      const remover = document.createElement('button');
+      remover.type = 'button';
+      remover.className = 'btn-remover';
+      remover.textContent = '×';
+      remover.setAttribute('aria-label', 'Remover ' + p.n);
+      remover.addEventListener('click', () => { jogadores.splice(indice, 1); renderizarJogadores(); });
+      linha.appendChild(remover);
+
+      lista.appendChild(linha);
+    });
+    const homens = jogadores.filter(p => p.g === 'M').length, mulheres = jogadores.filter(p => p.g === 'F').length;
+    const semGenero = jogadores.length - homens - mulheres;
+    $('playerCount').textContent = jogadores.length
+      ? jogadores.length + ' pessoa(s): ' + homens + ' masculino, ' + mulheres + ' feminino' + (semGenero ? ', ' + semGenero + ' sem gênero definido' : '') + '.'
+      : 'Nenhuma pessoa adicionada.';
+    atualizarPessoasEControles();
+    if(typeof updateMaxUI === 'function') updateMaxUI();
+  }
+
+  function adicionarPeloCampo(){
+    const campo = $('playerNameNew');
+    const nome = campo.value.trim();
+    if(!nome){ campo.focus(); return; }
+    if(!adicionarJogador(nome, generoEscolhido(), $('playerLevelNew').value)){
+      mostrarMensagemJogadores('"' + nome + '" já está na lista. Use nomes diferentes (ex.: Ana S. e Ana M.).');
+      return;
+    }
+    mostrarMensagemJogadores('');
+    campo.value = '';
+    $('playerLevelNew').value = '3';   // o nível volta ao padrão; o gênero fica como estava
+    renderizarJogadores();
+    campo.focus();
+  }
+
+  function adicionarColados(){
+    const nomes = parse($('namesAll').value);
+    if(!nomes.length){ mostrarMensagemJogadores('Cole ou digite os nomes antes de adicionar.'); return; }
+    const repetidos = nomes.filter(nome => !adicionarJogador(nome, null, 3));
+    $('namesAll').value = '';
+    mostrarMensagemJogadores(repetidos.length ? 'Já estavam na lista (ignorados): ' + repetidos.join(', ') + '.' : '');
+    renderizarJogadores();
+  }
+
+  $('addPlayerBtn').addEventListener('click', adicionarPeloCampo);
+  $('playerNameNew').addEventListener('keydown', evento => {
+    if(evento.key === 'Enter'){ evento.preventDefault(); adicionarPeloCampo(); }
+  });
+  $('pasteMode').addEventListener('change', () => { $('pasteBox').hidden = !$('pasteMode').checked; });
+  $('pasteAddBtn').addEventListener('click', adicionarColados);
+
   syncUI();
 
   function lerQuantidadeJogadores(){
-    return mixed.checked
-      ? parse($('namesM').value).length + parse($('namesF').value).length
-      : parse($('namesAll').value).length;
+    return jogadores.length;
   }
   function atualizarPessoasEControles(){
     const modoTrio = document.querySelector('input[name="trioMode"]:checked').value;
     const rotativo = trio.checked && modoTrio !== 'fixed';
     const modelo2 = trio.checked ? modoTrio === 'rotativo-modelo2' : dynamicModel2.checked;
     const n = lerQuantidadeJogadores();
-    const somenteSeis = rotativo && n === 6;
-    const estavaDesativado=winnerStays.disabled;
-    winnerStays.disabled = somenteSeis;
-    if(somenteSeis) winnerStays.checked=false;
-    else if(estavaDesativado) winnerStays.checked=true;
-    $('stayHint').hidden = !somenteSeis;
     const info = $('comboCount');
     if((rotativo || modelo2) && n >= (trio.checked?3:2)){
       const k=trio.checked?3:2;
-      const total = k===3 ? n*(n-1)*(n-2)/6 : n*(n-1)/2;
-      const unidade=k===3?'trios':'duplas';
+      const total = k===3 ? n*(n-1)*(n-2)/6 : (modelo2 && mixed.checked ? DuplasModelo2.totalDeDuplas(jogadores,true) : n*(n-1)/2);
+      const unidade=k===3?'trios':(modelo2 && mixed.checked ? 'duplas mistas' : 'duplas');
       info.textContent = total.toLocaleString('pt-BR')+' '+unidade+' possíveis'+(modelo2 ? (total>2000?'; o Modelo 2 permite até 2.000 composições.':'; a fila do Modelo 2 é formada durante os jogos.') : k===3&&n%3 ? '; as próximas equipes serão sorteadas durante os jogos.' : '.');
       info.hidden = false;
     }else info.hidden = true;
@@ -116,12 +216,13 @@
   }
 
   function getPlayers(){
-    let list;
-    if(mixed.checked){
-      list = parse($('namesM').value).map(n=>({n,g:'M'}))
-        .concat(parse($('namesF').value).map(n=>({n,g:'F'})));
-    }else{
-      list = parse($('namesAll').value).map(n=>({n,g:null}));
+    if($('pasteMode').checked && parse($('namesAll').value).length){
+      throw new Error('Há nomes colados que ainda não foram adicionados. Toque em "Adicionar nomes à lista" ou apague o campo.');
+    }
+    const list = jogadores.map(p=>({n:p.n,g:p.g}));
+    const semGenero = list.filter(p=>!p.g).map(p=>p.n);
+    if(mixed.checked && semGenero.length){
+      throw new Error('No sorteio misto, defina o gênero de: '+semGenero.join(', ')+'.');
     }
     const seen = new Set();
     for(const p of list){
@@ -418,7 +519,7 @@
     const isFixed = isTrio ? !isRotativo : fixed.checked, isMixed = mixed.checked;
     const unit = isTrio ? 'Trio' : 'Dupla';
     const nomes = time => time.map(p => p.n);
-    const plano = { unit: unit, tamanho: k, fases: [], participantes: P.map(p=>({n:p.n,g:p.g})) };
+    const plano = { unit: unit, tamanho: k, fases: [], participantes: P.map(p=>({n:p.n,g:p.g})), niveis: lerNiveis() };
 
     // trio: os reservas entram no fim da fila como times incompletos
     const timesDaFila = sorteio => {
@@ -449,19 +550,25 @@
       throw new Error('Informe pelo menos '+(2*k)+' jogadores para sortear '+(isTrio ? 'trios' : 'duplas')+'.');
     }
     if(isModelo2){
-      const total=k===3?P.length*(P.length-1)*(P.length-2)/6:P.length*(P.length-1)/2;
+      const total=k===3?P.length*(P.length-1)*(P.length-2)/6:DuplasModelo2.totalDeDuplas(P,isMixed);
       if(total>2000) throw new Error('O Modelo 2 permite até 2.000 composições possíveis. Reduza a quantidade de jogadores para continuar.');
+      if(!isTrio && isMixed && (P.filter(p=>p.g==='M').length<2 || P.filter(p=>p.g==='F').length<2)){
+        throw new Error('Na Dupla Modelo 2 com misto, as duplas são sempre mistas: informe pelo menos 2 homens e 2 mulheres.');
+      }
     }
     plano.configuracao={
       tipo:isModelo2?(isTrio?'trio-rotativo-modelo2':'dupla-dinamica-modelo2'):isRotativo?'trio-rotativo':isTrio?'trio-fixo':fixed.checked?'dupla-fixa':R?'dupla-rodadas':'dupla-dinamica',
       tipoTrioOriginal:isRotativo?(isModelo2?'trio-rotativo-modelo2':'trio-rotativo'):isTrio?'trio-fixo':null,
-      misto:isMixed, cap:cap, permanencia:isRotativo?(P.length===6?false:winnerStays.checked):(isModelo2&&!isTrio),
+      misto:isMixed, cap:cap,
+      // "Vencedor permanece por mais uma partida": a cada novo sorteio começa marcada; muda no cartão da quadra
+      vencedorPermanece:true,
+      permanencia:true,   // campo legado (só alimenta os campos "permanencia" das fases, exigidos pelo link)
       rodadas:R, tamanho:k
     };
 
     const nm = t => t.map(p=>typeof p==='string' ? p : p.n).join(' + ');
     const VS = '\u00A0'.repeat(10)+'vs.';
-    const modo = isModelo2 ? (isTrio?'Trio rotativo Modelo 2':'Dupla dinâmica Modelo 2') : isRotativo ? 'Trio rotativo' : isTrio ? 'Trio (fixo)' : fixed.checked ? 'Dupla fixa' : 'Dupla dinâmica';
+    const modo = isModelo2 ? (isTrio?'Trio rotativo Modelo 2':'Dupla rotativa Modelo 2') : isRotativo ? 'Trio rotativo' : isTrio ? 'Trio (fixo)' : fixed.checked ? 'Dupla fixa' : 'Dupla rotativa';
     const L = [
       ['title','Sorteio de times'],
       ['m','Filtros: '+modo+' | Priorizar misto: '+(isMixed ? 'sim' : 'não')+' | '+P.length+' jogadores'+(R ? ' | Rodadas: '+R : '') +(cap ? ' | Máx. de homens por time: '+cap.N+(cap.exact ? ' (exato)' : ' (até o máximo)') : '')]
@@ -485,7 +592,9 @@
       }
     };
 
-    if(isModelo2){
+    if(isModelo2 && !isTrio){
+      montarDuplaModelo2(P,isMixed,plano,L,addGame,nomes,nm);
+    }else if(isModelo2){
       const todas=gerarCombinacoesModelo2(P,k,cap);
       if(todas.length<2) throw new Error('Com os filtros atuais não é possível formar duas '+(k===3?'equipes de trio':'duplas')+'. Ajuste o limite de homens por time.');
       const iniciais=selecionarTimesSemSobreposicao(todas,2,k,isMixed);
@@ -497,11 +606,11 @@
       const restantes=todas.filter(t=>!new Set(iniciais.map(chaveTime)).has(chaveTime(t)));
       const listaCompartilhada=[...iniciais,...shuffle(restantes)].map(nomes);
       const total=k===3?P.length*(P.length-1)*(P.length-2)/6:P.length*(P.length-1)/2;
-      const permanencia=isTrio?(P.length===6?false:winnerStays.checked):true;
+      const permanencia=!(isTrio&&P.length===6);
       const fase={
         titulo:'Sorteio',modo:'fila',times:[...nomesIniciais,...nomesPreparados],dinamico:true,
         preparados:nomesPreparados.map((_,i)=>i+2),
-        modelo2:{tamanho:k,jogadores:P.map(p=>({...p})),misto:isMixed,cap:cap,permanencia:permanencia,totalCombinacoes:total,combinacoesCompartilhadas:listaCompartilhada,usadas:[...iniciais,...preparadas].map(chaveTime)}
+        modelo2:{tamanho:k,jogadores:P.map(p=>({...p})),misto:isMixed,cap:cap,permanencia:permanencia,totalCombinacoes:total,combinacoesCompartilhadas:listaCompartilhada,usadas:[...iniciais,...preparadas].map(chaveTime),usadasPorFormato:{[k]:[...iniciais,...preparadas].map(chaveTime)}}
       };
       plano.fases.push(fase);
       L.push(['h','JOGO 1']);
@@ -514,7 +623,7 @@
       if(isTrio) L.push(['m',permanencia?'O trio vencedor permanece por mais uma partida e depois sai da quadra.':'O trio vencedor sai da quadra após a partida.']);
       else L.push(['m','A dupla vencedora permanece por mais uma partida e depois sai da quadra.']);
     }else if(isRotativo){
-      const permanencia = P.length===6 ? false : winnerStays.checked;
+      const permanencia = P.length!==6;
       const sorteio=genRotatingTrios(P,isMixed,cap,permanencia);
       const fase={
         titulo:'Sorteio', modo:'fila', times:sorteio.times, dinamico:true,
@@ -573,6 +682,44 @@
     L.push(['sig','Sorteio gerado pelo app BolleyVall Placar em '+new Date().toLocaleString('pt-BR')+' | Assinatura '+sig(body)]);
     currentPlan = plano;
     return L;
+  }
+
+  // nível de cada pessoa da lista, pela chave do nome
+  function lerNiveis(){
+    const niveis={};
+    jogadores.forEach(p=>{ niveis[DuplasModelo2.chavePessoa(p.n)]=DuplasModelo2.nivelValido(p.nv); });
+    return niveis;
+  }
+
+  // Dupla dinâmica · Modelo 2: primeira partida, duplas preparadas e lista de referência
+  function montarDuplaModelo2(P,isMixed,plano,L,addGame,nomes,nm){
+    const iniciais=DuplasModelo2.escolherDuplas({pessoas:P,quantas:2,niveis:plano.niveis,misto:isMixed});
+    if(iniciais.length<2) throw new Error('Não foi possível formar duas duplas com os jogadores informados.');
+    const emQuadra=new Set(iniciais.flat());
+    const fora=P.filter(p=>!emQuadra.has(p));
+    const preparadas=DuplasModelo2.escolherDuplas({
+      pessoas:fora, quantas:Math.min(2,Math.floor(fora.length/2)), niveis:plano.niveis, misto:isMixed,
+      usadas:iniciais.map(DuplasModelo2.chaveDupla)
+    });
+    const nomesIniciais=iniciais.map(nomes), nomesPreparados=preparadas.map(nomes);
+    const possiveis=DuplasModelo2.gerarDuplasPossiveis(P,isMixed).map(nomes);
+    const listaCompartilhada=DuplasModelo2.ordenarListaReferencia(possiveis,nomesIniciais).slice(0,2000);
+    const total=DuplasModelo2.totalDeDuplas(P,isMixed);
+    const usadas=[...nomesIniciais,...nomesPreparados].map(DuplasModelo2.chaveDupla);
+    plano.fases.push({
+      titulo:'Sorteio',modo:'fila',times:[...nomesIniciais,...nomesPreparados],dinamico:true,
+      preparados:nomesPreparados.map((_,i)=>i+2),
+      modelo2:{tamanho:2,jogadores:P.map(p=>({...p})),misto:isMixed,cap:null,permanencia:true,totalCombinacoes:total,
+        combinacoesCompartilhadas:listaCompartilhada,usadas:usadas,usadasPorFormato:{2:usadas.slice()}}
+    });
+    L.push(['h','JOGO 1']);
+    addGame(iniciais[0],iniciais[1],'Dupla');
+    L.push(['model2-header','COMBINAÇÕES POSSÍVEIS (ordem de referência; a fila do app é montada durante os jogos)']);
+    listaCompartilhada.forEach((dupla,i)=>L.push(['q','Dupla '+(i+1)+': '+nm(dupla)]));
+    L.push(['m',total.toLocaleString('pt-BR')+(isMixed?' duplas mistas possíveis. ':' combinações possíveis. ')+'A fila do acompanhamento coloca primeiro quem está há mais tempo sem jogar e escolhe o parceiro priorizando duplas inéditas, equilíbrio de níveis e quem jogou menos.']);
+    if(nomesPreparados.length===1) L.push(['m','Uma equipe futura foi preparada; o adversário será definido quando a partida atual terminar.']);
+    else if(nomesPreparados.length===0) L.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
+    L.push(['m','A dupla vencedora permanece por mais uma partida e depois sai da quadra.']);
   }
 
   const toText = L => L.map(([t,s])=>(t==='h' ? '\n' : '')+s).join('\n').replace(/\n{3,}/g,'\n\n');
@@ -641,6 +788,159 @@
     }
     return deviceId;
   }
+  function sharedHeaders(context, json = false){
+    return {
+      Authorization: 'Bearer ' + context.token,
+      'X-Device-Id': deviceIdFor(context.id),
+      ...(json ? { 'Content-Type': 'application/json' } : {})
+    };
+  }
+  function setSharedControlsEnabled(enabled){
+    document.querySelectorAll('#tracker [data-acao]').forEach(button => { button.disabled = !enabled; });
+    $('sharedOrganizerControl').hidden = !!enabled;
+    if (!enabled && sharedControl) {
+      $('sharedOrganizerControl').textContent = sharedControl.held ? 'Recuperar controle' : 'Assumir controle';
+    }
+  }
+  function atualizarStatusOrganizador(session, detail = ''){
+    sharedControl = session.control || sharedControl;
+    const owns = !!sharedControl?.ownedByThisDevice && session.status === 'active';
+    const status = session.status !== 'active' ? 'Competição encerrada · somente visualização'
+      : owns ? 'Controle ativo neste aparelho'
+      : sharedControl?.held ? 'Controle em uso em outro aparelho'
+      : 'Controle livre';
+    $('sharedOrganizerStatus').textContent = detail ? status + ' · ' + detail : status;
+    setSharedControlsEnabled(owns);
+  }
+  async function carregarSalaOrganizador({ aplicar = false } = {}){
+    if (!sharedOrganizerContext || sharedViewerRequestActive) return null;
+    sharedViewerRequestActive = true;
+    try {
+      const response = await fetch(`/api/sessions/${sharedOrganizerContext.id}`, {
+        headers: sharedHeaders(sharedOrganizerContext), cache: 'no-store'
+      });
+      const session = await response.json();
+      if (!response.ok) throw new Error(session.error || 'Não foi possível carregar a sala.');
+      if (session.role !== 'organizer') throw new Error('Este link não tem acesso de organizador.');
+      const changed = Number(session.revision) !== sharedRevision;
+      if (aplicar || (changed && !sharedSnapshotSending && sharedPendingSnapshots.length === 0)) {
+        sharedRevision = Number(session.revision);
+        Fila.atualizarSnapshotCompartilhado(session.plan, session.state);
+      }
+      atualizarStatusOrganizador(session);
+      return session;
+    } catch (error) {
+      $('sharedOrganizerStatus').textContent = error.message === 'Acesso inválido ou expirado.'
+        ? 'O acesso de organizador foi revogado.' : 'Sem conexão com a sala · reconectando…';
+      setSharedControlsEnabled(false);
+      return null;
+    } finally { sharedViewerRequestActive = false; }
+  }
+  async function enviarSnapshotOrganizador(){
+    if (sharedSnapshotSending || !sharedOrganizerContext || !sharedControl?.ownedByThisDevice || !navigator.onLine) return;
+    const next = sharedPendingSnapshots[0];
+    if (!next) return;
+    sharedSnapshotSending = true;
+    try {
+      const response = await fetch(`/api/sessions/${sharedOrganizerContext.id}/commands`, {
+        method: 'POST', headers: sharedHeaders(sharedOrganizerContext, true),
+        body: JSON.stringify({
+          expectedRevision: sharedRevision,
+          commandId: typeof crypto.randomUUID === 'function'
+            ? crypto.randomUUID()
+            : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, character => {
+              const value = Math.floor(Math.random() * 16);
+              return (character === 'x' ? value : (value & 0x3) | 0x8).toString(16);
+            }),
+          type: 'snapshot.replace',
+          data: { actionType: next.actionType, plan: next.plano, state: next.estado }
+        }), cache: 'no-store'
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if (response.status === 409) {
+          sharedPendingSnapshots = [];
+          await carregarSalaOrganizador({ aplicar: true });
+          $('sharedOrganizerStatus').textContent = 'A sala mudou em outro aparelho; estado atualizado.';
+        } else throw new Error(result.error || 'Não foi possível sincronizar a alteração.');
+      } else {
+        sharedPendingSnapshots.shift();
+        sharedRevision = Number(result.revision);
+        sharedControl = { ...sharedControl, ownedByThisDevice: true };
+      }
+    } catch (error) {
+      $('sharedOrganizerStatus').textContent = 'Alteração local mantida · ' + error.message;
+    } finally {
+      sharedSnapshotSending = false;
+      if (sharedPendingSnapshots.length && sharedControl?.ownedByThisDevice) void enviarSnapshotOrganizador();
+    }
+  }
+  document.addEventListener('fila-snapshot-atualizado', event => {
+    if (!sharedOrganizerContext) return;
+    const snapshot = event.detail;
+    if (!snapshot?.plano || !snapshot?.estado) return;
+    sharedPendingSnapshots.push(snapshot);
+    void enviarSnapshotOrganizador();
+  });
+  $('sharedOrganizerControl').addEventListener('click', async () => {
+    if (!sharedOrganizerContext) return;
+    const action = sharedControl?.held ? 'recover' : 'claim';
+    $('sharedOrganizerControl').disabled = true;
+    try {
+      const response = await fetch(`/api/sessions/${sharedOrganizerContext.id}/control`, {
+        method: 'POST', headers: sharedHeaders(sharedOrganizerContext, true),
+        body: JSON.stringify({ action }), cache: 'no-store'
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Não foi possível assumir o controle.');
+      sharedControl = result;
+      await carregarSalaOrganizador({ aplicar: true });
+      if (sharedPendingSnapshots.length) void enviarSnapshotOrganizador();
+    } catch (error) { $('sharedOrganizerStatus').textContent = error.message; }
+    finally { $('sharedOrganizerControl').disabled = false; }
+  });
+  function iniciarModoOrganizadorCompartilhado(){
+    const id = new URLSearchParams(location.search).get('organizador');
+    const tokenPrefix = '#organizador=';
+    const token = location.hash.startsWith(tokenPrefix) ? decodeURIComponent(location.hash.slice(tokenPrefix.length)) : '';
+    if (!/^[0-9a-f-]{36}$/i.test(id || '') || !/^[A-Za-z0-9_-]{40,50}$/.test(token)) return false;
+    sharedOrganizerContext = { id, token };
+    $('sharedOrganizerNote').hidden = false;
+    $('sharedProgress').hidden = true;
+    $('sharedViewerNote').hidden = true;
+    $('sortOptionsCard').hidden = true;
+    $('sortPlayersCard').hidden = true;
+    $('comboCount').hidden = true;
+    $('go').hidden = true;
+    $('result').hidden = true;
+    $('tracker').hidden = false;
+    $('trackerParticipants').hidden = false;
+    $('backLink').href = `/s/${id}?semModal=1#${encodeURIComponent(token)}`;
+    return true;
+  }
+  async function abrirSalaOrganizadorCompartilhada(){
+    const session = await carregarSalaOrganizador();
+    if (!session) return false;
+    sharedRevision = Number(session.revision);
+    sharedControl = session.control;
+    Fila.iniciarCompartilhado(session.plan, session.state);
+    $('tracker').hidden = false;
+    $('trackerParticipants').hidden = false;
+    $('sharedOrganizerNote').hidden = false;
+    atualizarStatusOrganizador(session);
+    sharedViewerPoll = setInterval(async () => {
+      await carregarSalaOrganizador();
+      if (sharedPendingSnapshots.length) void enviarSnapshotOrganizador();
+    }, 2000);
+    setInterval(() => {
+      if (!sharedOrganizerContext || !sharedControl?.ownedByThisDevice || !navigator.onLine) return;
+      fetch(`/api/sessions/${sharedOrganizerContext.id}/control`, {
+        method: 'POST', headers: sharedHeaders(sharedOrganizerContext, true),
+        body: JSON.stringify({ action: 'renew' }), cache: 'no-store'
+      }).catch(() => {});
+    }, 20000);
+    return true;
+  }
   async function finishSharedCompetition(session){
     const headers = {
       Authorization: 'Bearer ' + session.token,
@@ -668,7 +968,9 @@
     return attempt.result;
   }
   function updateFinishButton(){
-    const session = getSyncSession();
+    const session = sharedOrganizerContext
+      ? { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token, status: 'active' }
+      : getSyncSession();
     const button = $('finishCompetition');
     if (!button) return;
     button.hidden = !(session?.id && session?.token && (session.status === 'active' || !session.status));
@@ -686,7 +988,9 @@
   }
 
   $('finishCompetition').addEventListener('click', async ()=>{
-    const session = getSyncSession();
+    const session = sharedOrganizerContext
+      ? { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token, status: 'active' }
+      : getSyncSession();
     if (!session?.id || !session?.token || (session.status && session.status !== 'active')) return;
     if (!confirm('Encerrar esta competição? Se o controle tiver expirado, será recuperado pelo organizador. A sala continuará acessível pelos links atuais somente para visualização.')) return;
     const button = $('finishCompetition');
@@ -702,6 +1006,7 @@
   });
 
   $('go').addEventListener('click', async ()=>{
+    if (sharedOrganizerContext) return;
     try{
       if(Fila.temProgresso() && !confirm('Sortear de novo encerra a sala compartilhada vinculada e apaga o acompanhamento atual (fila e resultados). Continuar?')){
         return;
@@ -771,7 +1076,7 @@
     $('maxBox').hidden = !show;
     if(!show) return;
     const k = trio.checked ? 3 : 2;
-    const m = parse($('namesM').value).length, f = parse($('namesF').value).length;
+    const m = jogadores.filter(p=>p.g==='M').length, f = jogadores.filter(p=>p.g==='F').length;
     const mx = $('maxM');
     mx.max = k;
     if(!maxTouched) mx.value = (m+f) ? Math.ceil(k*m/(m+f)) : '';
@@ -786,11 +1091,11 @@
     if(r.relaxed) txt = 'Com essa proporção não dá para respeitar o limite informado: será usado '+r.N+' homem(ns) por time'+(r.exact ? ' (exato)' : ' (até o máximo)')+'. '+txt;
     hint.textContent = txt;
   }
-  ['namesM','namesF'].forEach(id=> $(id).addEventListener('input', updateMaxUI));
   $('maxM').addEventListener('input', ()=>{ maxTouched = true; updateMaxUI(); });
   $('maxMode').addEventListener('change', updateMaxUI);
   [mixed,trio,fixed,dynamic,dynamicModel2].forEach(el=> el.addEventListener('change', updateMaxUI));
   updateMaxUI();
+  renderizarJogadores();
 
     // guarda o que está preenchido na tela (vai junto do sorteio, no link e no salvamento)
   function lerFormulario(){
@@ -798,15 +1103,15 @@
       misto: mixed.checked,
       trio: trio.checked,
       modoTrio: document.querySelector('input[name="trioMode"]:checked').value,
-      permanenciaVencedor: winnerStays.checked,
       fixa: fixed.checked,
       duplaModelo2: dynamicModel2.checked,
       rodadas: $('rounds').value,
       maxHomens: $('maxM').value,
       regraMax: $('maxMode').value,
-      todos: $('namesAll').value,
-      homens: $('namesM').value,
-      mulheres: $('namesF').value
+      jogadores: jogadores.map(p=>({n:p.n,g:p.g,nv:p.nv})),
+      todos: '',
+      homens: '',
+      mulheres: ''
     };
   }
 
@@ -817,14 +1122,21 @@
     trio.checked = formulario.trio;
     const modoTrio = ['rotativo','rotativo-modelo2'].includes(formulario.modoTrio) ? formulario.modoTrio : 'fixed';
     document.querySelector('input[name="trioMode"][value="'+modoTrio+'"]').checked = true;
-    winnerStays.checked = formulario.permanenciaVencedor !== false;
     fixed.checked = formulario.fixa;
     dynamicModel2.checked = formulario.duplaModelo2 === true;
     dynamic.checked = !formulario.fixa && !dynamicModel2.checked;
     $('rounds').value = formulario.rodadas;
-    $('namesAll').value = formulario.todos;
-    $('namesM').value = formulario.homens;
-    $('namesF').value = formulario.mulheres;
+    jogadores = [];
+    if(Array.isArray(formulario.jogadores)){
+      formulario.jogadores.forEach(p=>p && adicionarJogador(p.n, p.g, p.nv));
+    }else{
+      // formulário antigo (campos de texto separados por gênero)
+      parse(formulario.homens||'').forEach(n=>adicionarJogador(n,'M',3));
+      parse(formulario.mulheres||'').forEach(n=>adicionarJogador(n,'F',3));
+      parse(formulario.todos||'').forEach(n=>adicionarJogador(n,null,3));
+    }
+    $('namesAll').value = '';
+    renderizarJogadores();
     $('maxMode').value = formulario.regraMax;
     $('maxM').value = formulario.maxHomens;
     maxTouched = true;      // mantém o limite que veio, sem recalcular a sugestão
@@ -898,6 +1210,19 @@
     list.appendChild(fragment);
   }
 
+  // estado da opção "Vencedor permanece" para quem só acompanha a sala (controle sempre desativado)
+  function mostrarVencedorPermaneceCompartilhado(session, phase) {
+    const linha = $('sharedWinnerStaysRow');
+    linha.hidden = !phase || phase.modo !== 'fila';
+    if (linha.hidden) return;
+    const chave = nome => String(nome).trim().toLocaleLowerCase('pt-BR');
+    const ausentes = new Set((session.state?.gestao?.ausentes || []).map(chave));
+    const ativos = (session.plan?.participantes || []).filter(p => !ausentes.has(chave(p.n))).length;
+    const trioRotativo = phase.modelo2 ? phase.modelo2.tamanho === 3 : !!phase.rotativo;
+    const bloqueadaPorSeis = trioRotativo && ativos === 6;
+    $('sharedWinnerStays').checked = !bloqueadaPorSeis && session.plan?.configuracao?.vencedorPermanece !== false;
+  }
+
   function atualizarResumoCompartilhado(session) {
     const phaseIndex = session.state?.faseAtual ?? 0;
     const phase = session.plan?.fases?.[phaseIndex];
@@ -924,6 +1249,7 @@
       .map(([name, row]) => ({ name, ...row }))
       .sort((a, b) => b.wins - a.wins || a.games - b.games || a.name.localeCompare(b.name, 'pt-BR'))
       .map(player => `${player.name} · ${player.wins} vitória(s) em ${player.games} jogo(s)`);
+    mostrarVencedorPermaneceCompartilhado(session, phase);
     preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue, 'Sem times aguardando.');
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');
@@ -1002,6 +1328,15 @@
     }
     Compartilhar.limparLinkDaBarra();
   }
-  ArmazenamentoLocal.ready.then(async ()=>{ iniciarModoVisualizadorCompartilhado(); await abrirSorteioInicial(); if (sharedViewerContext) { $("tracker").hidden = true; $("result").hidden = true; $("avisoRecebido").hidden = true; } updateFinishButton(); });
+  ArmazenamentoLocal.ready.then(async ()=>{
+    const organizerMode = iniciarModoOrganizadorCompartilhado();
+    if (organizerMode) await abrirSalaOrganizadorCompartilhada();
+    else {
+      iniciarModoVisualizadorCompartilhado();
+      await abrirSorteioInicial();
+      if (sharedViewerContext) { $('tracker').hidden = true; $('result').hidden = true; $('avisoRecebido').hidden = true; }
+    }
+    updateFinishButton();
+  });
   
 })();
