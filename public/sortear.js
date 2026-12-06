@@ -861,7 +861,8 @@
         if (response.status === 409) {
           sharedPendingSnapshots = [];
           await carregarSalaOrganizador({ aplicar: true });
-          $('sharedOrganizerStatus').textContent = 'A sala mudou em outro aparelho; estado atualizado.';
+          // mostra o motivo do servidor (ex.: "Um ponto foi marcado…" no cancelamento de partida)
+          $('sharedOrganizerStatus').textContent = result.error || 'A sala mudou em outro aparelho; estado atualizado.';
         } else throw new Error(result.error || 'Não foi possível sincronizar a alteração.');
       } else {
         sharedPendingSnapshots.shift();
@@ -1231,11 +1232,15 @@
       const team = phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`;
       return team + (item.jogou ? ' · já jogou' : '');
     });
+    const cancelledSide = team => (Array.isArray(team) && team.length ? team.join(' + ') : 'sem participantes presentes');
     const historyRows = [...(session.state?.historico || [])].slice(-5).reverse().map(match =>
-      `${match.vencedor || 'Vencedor'} VENCEU ${match.perdedor || 'adversário'}`
+      match.cancelada
+        ? `${cancelledSide(match.teams?.[0])} x ${cancelledSide(match.teams?.[1])} · CANCELADA`
+        : `${match.vencedor || 'Vencedor'} VENCEU ${match.perdedor || 'adversário'}`
     );
     const counts = new Map();
     for (const match of session.state?.historico || []) {
+      if (match.cancelada) continue;   // partida cancelada não conta no ranking
       for (const name of match.vencedores || []) {
         const row = counts.get(name) || { wins: 0, games: 0 };
         row.wins += 1; row.games += 1; counts.set(name, row);

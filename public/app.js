@@ -105,6 +105,7 @@
         faseAtual: indice,
         jogos: andamento.jogos || 0,
         quadra: andamento.quadra.slice(),
+        // a mesma fórmula está em chaveDaPartidaAtual (public/fila.js); as duas precisam continuar iguais
         chave: JSON.stringify([salvo.plano.id || '', indice, andamento.jogos || 0, andamento.revisaoJogo || 0, andamento.quadra])
       };
     }catch(e){ return null; }

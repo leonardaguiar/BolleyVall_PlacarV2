@@ -160,7 +160,16 @@ const Compartilhar = (function () {
       && (fase.vencedor === null || ehIdDeTime(fase.vencedor));
   }
 
+  // partida cancelada: sem vencedor, com os dois times (listas que podem estar vazias)
+  function ehJogoCanceladoValido(jogo) {
+    return typeof jogo.titulo === 'string'
+      && Number.isInteger(jogo.numero)
+      && Array.isArray(jogo.teams) && jogo.teams.length === 2
+      && jogo.teams.every(time => Array.isArray(time) && time.every(nome => typeof nome === 'string'));
+  }
+
   function ehJogoDoHistoricoValido(jogo) {
+    if (jogo && jogo.cancelada === true) return ehJogoCanceladoValido(jogo);
     return !!jogo
       && typeof jogo.titulo === 'string'
       && Number.isInteger(jogo.numero)

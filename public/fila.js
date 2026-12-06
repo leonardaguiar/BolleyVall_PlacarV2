@@ -23,6 +23,7 @@ const Fila = (function () {
   let filaObserver = null;
   let modoSalaCompartilhada = false;
   let acaoCompartilhadaAtual = 'state.update';
+  let ultimaSituacaoDoCancelamento = null;   // estado do botão "Cancelar partida" no último desenho
   const TEXTO_REGRAS_DUPLA_MODELO2 = 'A fila do acompanhamento coloca primeiro quem está há mais tempo sem jogar e escolhe o parceiro priorizando duplas inéditas, equilíbrio de níveis e quem jogou menos.';
   const TIPO_FORMATO = ['trio-rotativo','trio-rotativo-modelo2','trio-fixo','dupla-dinamica','dupla-dinamica-modelo2','dupla-fixa','dupla-rodadas'];
 
@@ -437,7 +438,7 @@ const Fila = (function () {
 
   function timesHistoricos(){
     const usados={};
-    (estado?.historico||[]).forEach(j=>[j.vencedores||[],j.perdedores||[]].forEach(t=>{
+    (estado?.historico||[]).filter(j=>!j.cancelada).forEach(j=>[j.vencedores||[],j.perdedores||[]].forEach(t=>{
       const k=assinaturaEquipe(t);usados[k]=(usados[k]||0)+1;
     }));
     return usados;
@@ -536,6 +537,7 @@ const Fila = (function () {
   function duplasVencedoras(){
     const chaves=new Set();
     (estado?.historico||[]).forEach(jogo=>{
+      if(jogo.cancelada) return;
       if(Array.isArray(jogo.vencedores)&&jogo.vencedores.length===2) chaves.add(DuplasModelo2.chaveDupla(jogo.vencedores));
     });
     return chaves;
@@ -611,7 +613,8 @@ const Fila = (function () {
     novos.forEach(time=>fase.fila.push({id:adicionarTimeModelo2(fase,time),jogou:false}));
   }
 
-  function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor){
+  // vencedorSai: usado pelo cancelamento de partida, que tira os dois times da quadra
+  function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor,{vencedorSai=false}={}){
     const modelo=fase.modelo2,k=modelo.tamanho;
     normalizarUsadasPorFormato(modelo);
     fase.quadra.forEach(id=>{
@@ -619,7 +622,7 @@ const Fila = (function () {
       if(assinatura&&!modelo.usadas.includes(assinatura)) modelo.usadas.push(assinatura);
     });
     const preparados=fase.fila.map(item=>item.id);
-    const permanece=vencedorPermanece()&&fase.sequencia[idVencedor]<JOGOS_SEGUIDOS_MAXIMO;
+    const permanece=!vencedorSai&&vencedorPermanece()&&fase.sequencia[idVencedor]<JOGOS_SEGUIDOS_MAXIMO;
     fase.fila=[];
     if(permanece){
       let adversario=preparados.shift();
@@ -1165,6 +1168,223 @@ const Fila = (function () {
     finalizarAcao();
   }
 
+  // ---------- cancelar partida (só com placar 0 x 0) ----------
+  const CHAVE_PLACAR = 'placar-volei-state-v1';
+  const TEXTO_SEM_OUTROS_TIMES = 'Não há outros times para entrar na quadra';
+  const TEXTO_SO_ZERO_A_ZERO = 'Só é possível cancelar com o placar 0 x 0';
+
+  // Mesma fórmula do readActiveMatch em public/app.js: as duas precisam continuar iguais.
+  function chaveDaPartidaAtual() {
+    const fase = faseAtual();
+    return JSON.stringify([plano.id || '', estado.faseAtual, fase.jogos || 0, fase.revisaoJogo || 0, fase.quadra]);
+  }
+
+  // Placar da partida em quadra. Na sala, o placar da sala; no aparelho, o salvo pela tela do placar
+  // (se foi salvo para outra partida ou nunca foi aberto, conta como 0 x 0).
+  function placarDaPartidaAtual() {
+    if (modoSalaCompartilhada) {
+      const placar = estado.placar || {};
+      return { a: Number(placar.a) || 0, b: Number(placar.b) || 0 };
+    }
+    try {
+      // localStorage primeiro: é gravado na hora pela outra aba, mesmo com a confirmação aberta
+      let bruto = null;
+      try { bruto = localStorage.getItem(CHAVE_PLACAR); } catch (erro) {}
+      if (bruto === null) bruto = ArmazenamentoLocal.getItem(CHAVE_PLACAR);
+      const salvo = JSON.parse(bruto || 'null');
+      if (!salvo || salvo.matchKey !== chaveDaPartidaAtual()) return { a: 0, b: 0 };
+      return { a: Number(salvo.a) || 0, b: Number(salvo.b) || 0 };
+    } catch (erro) {
+      return { a: 0, b: 0 };
+    }
+  }
+
+  // tamanho do formato que o Modelo 2 vai adotar na próxima partida (null sem troca pendente)
+  function tamanhoPendenteModelo2(fase) {
+    if (modoSalaCompartilhada) {
+      const pendente = estado.gestao?.mudancaFormatoPendente;
+      return pendente === 'trios' ? 3 : pendente === 'duplas' ? 2 : null;
+    }
+    const pendente = fase.mudancaFormatoPendente;
+    return pendente && typeof pendente === 'object' ? pendente.tamanho : null;
+  }
+
+  // verificação rápida (roda a cada desenho): há gente ou times para montar outra partida?
+  function haOutraPartidaPossivel(fase) {
+    const pessoas = ativos();
+    const emQuadra = new Set(fase.quadra.flatMap(id => dadosDaFase().times[id] || []).map(chavePessoa));
+    const alguemFora = pessoas.some(p => !emQuadra.has(chavePessoa(p.n)));
+    if (fase.modelo2) {
+      const tamanho = tamanhoPendenteModelo2(fase) || fase.modelo2.tamanho;
+      return pessoas.length >= tamanho * 2 && (fase.fila.length > 0 || alguemFora);
+    }
+    if (dadosDaFase().rotativo?.modo === 'reservas') return pessoas.length >= 6 && alguemFora;
+    if (fase.mudancaFormatoPendente === true) return pessoas.length >= 4 && alguemFora;   // volta para trios (Modelo 1)
+    return fase.fila.length >= 1;
+  }
+
+  // null: o botão não aparece (modo com rodadas). Senão { pode, frase }.
+  function situacaoDoCancelamento() {
+    const fase = faseAtual();
+    if (!fase || dadosDaFase().modo !== 'fila') return null;
+    if (fase.bloqueada || ativos().length < 4) return { pode: false, frase: '' };   // o aviso vermelho já explica
+    const placar = placarDaPartidaAtual();
+    if (placar.a !== 0 || placar.b !== 0) return { pode: false, frase: TEXTO_SO_ZERO_A_ZERO };
+    if (!haOutraPartidaPossivel(fase)) return { pode: false, frase: TEXTO_SEM_OUTROS_TIMES };
+    return { pode: true, frase: '' };
+  }
+
+  // Monta a partida que entra no lugar da cancelada. Devolve false se não conseguir.
+  function montarPartidaNoLugarDaCancelada(fase, cancelados) {
+    const dados = dadosDaFase();
+
+    // na sala, a troca de formato pendente fica em gestao; aqui vira o formato usado pelo aparelho
+    const pendenteSala = modoSalaCompartilhada && fase.modelo2 ? estado.gestao?.mudancaFormatoPendente : null;
+    if (pendenteSala) {
+      const tamanho = pendenteSala === 'trios' ? 3 : 2;
+      fase.mudancaFormatoPendente = { tamanho, tipo: tamanho === 3 ? 'trio-rotativo-modelo2' : 'dupla-dinamica-modelo2', unit: tamanho === 3 ? 'Trio' : 'Dupla' };
+      estado.gestao.mudancaFormatoPendente = null;
+    }
+
+    // troca de formato pendente: a partida cancelada não aconteceu, então a próxima já sai no formato novo
+    if (fase.mudancaFormatoPendente) {
+      if (fase.modelo2 && typeof fase.mudancaFormatoPendente === 'object') {
+        marcarFormacoesAtuaisUsadasModelo2(fase);
+        aplicarTrocaFormatoModelo2(fase);
+        if (modoSalaCompartilhada && plano.configuracao) plano.configuracao.tamanho = plano.tamanho;   // igual à tela da sala
+      }
+      reconstruirFila(fase, true);
+      delete fase.mudancaFormatoPendente;
+      return !fase.bloqueada;
+    }
+
+    // Modelo 2: os dois times saem, como se o vencedor não permanecesse
+    if (fase.modelo2) {
+      atualizarFilaModelo2DepoisDoJogo(fase, cancelados[0], { vencedorSai: true });
+      return !fase.bloqueada;
+    }
+
+    // trio rotativo com reservas: dois trios novos, montados na hora
+    if (dados.rotativo && dados.rotativo.modo === 'reservas') {
+      const novos = escolherEquipesAoVivo(fase, 2, []);
+      if (!novos || novos.equipes.length !== 2) return false;
+      fase.quadra = novos.equipes.map(time => adicionarTrioAoPlano(fase, time));
+      return true;
+    }
+
+    // fixos e Modelo 1: os próximos saem da fila ANTES de os cancelados entrarem no fim dela,
+    // senão a regra "primeiro que ainda não jogou" poderia devolver os mesmos dois à quadra
+    // times montados por pessoa (dupla dinâmica, trio rotativo): o mesmo nome não pode estar nos dois lados.
+    // O plano também é consultado porque o andamento recém-criado ainda não tem "dinamico".
+    const dinamico = !!(fase.dinamico || dados.dinamico);
+    if (fase.fila.length >= 2) {
+      const compativeis = dinamico ? retirarDoisCompativeis(fase) : null;
+      if (compativeis) {
+        fase.quadra = compativeis;
+        compativeis.forEach(id => { fase.sequencia[id] = 1; });
+      } else colocarDoisNovosEmQuadra(fase);
+      cancelados.forEach(id => fase.fila.push({ id: id, jogou: false }));
+      return true;
+    }
+    const primeiro = retirarProximoDaFila(fase);
+    cancelados.forEach(id => fase.fila.push({ id: id, jogou: false }));
+    const segundo = dinamico ? retirarProximoCompativel(fase, primeiro) : retirarProximoDaFila(fase);
+    if (segundo === null || segundo === undefined) return false;
+    fase.quadra = [primeiro, segundo];
+    fase.sequencia[primeiro] = 1;
+    fase.sequencia[segundo] = 1;
+    return true;
+  }
+
+  // a nova partida é válida e diferente da cancelada?
+  function novaPartidaValida(fase, assinaturasCanceladas) {
+    const times = dadosDaFase().times;
+    const quadra = fase.quadra;
+    if (fase.bloqueada || !Array.isArray(quadra) || quadra.length !== 2 || quadra[0] === quadra[1]) return false;
+    if (!quadra.every(id => Number.isInteger(id) && Array.isArray(times[id]))) return false;
+    if (compartilhaJogador(fase, quadra[0], quadra[1])) return false;
+    const novas = quadra.map(id => assinaturaEquipe(times[id])).sort();
+    return novas.join('#') !== assinaturasCanceladas.slice().sort().join('#');
+  }
+
+  function cancelarPartida() {
+    const situacao = situacaoDoCancelamento();
+    if (!situacao || !situacao.pode) {
+      acaoCompartilhadaAtual = 'state.update';
+      if (situacao && situacao.frase) alert(situacao.frase);
+      return;
+    }
+    const fase = faseAtual();
+    const dados = dadosDaFase();
+    const nomesDoTime = id => (dados.times[id] || []).join(' + ');
+    const pergunta = 'Cancelar a partida ' + nomesDoTime(fase.quadra[0]) + ' x ' + nomesDoTime(fase.quadra[1])
+      + '? Os dois times voltam para o fim da fila. A partida fica no histórico como CANCELADA e não conta no ranking.';
+    if (!confirm(pergunta)) { acaoCompartilhadaAtual = 'state.update'; return; }
+
+    // alguém pode ter marcado ponto (em outra aba) enquanto a confirmação estava aberta
+    const placar = placarDaPartidaAtual();
+    if (placar.a !== 0 || placar.b !== 0) {
+      acaoCompartilhadaAtual = 'state.update';
+      alert('Um ponto foi marcado. Só é possível cancelar com o placar 0 x 0.');
+      renderizar();
+      return;
+    }
+
+    const copiaAntes = JSON.stringify({ plano: plano, estado: estado });   // para voltar sem efeito colateral
+    const linhasAntes = linhasDoSorteio;
+    guardarParaDesfazer();
+
+    const cancelados = fase.quadra.slice();
+    const assinaturasCanceladas = cancelados.map(id => assinaturaEquipe(dados.times[id] || []));
+    const ausentes = new Set(estado.gestao.ausentes.map(chavePessoa));
+    const presentes = id => (dados.times[id] || []).filter(nome => !ausentes.has(chavePessoa(nome)));
+    const pessoasCanceladas = cancelados.flatMap(presentes);
+
+    // a partida ocupa um número de jogo e fica no histórico sem vencedor
+    fase.jogos += 1;
+    const linha = {
+      titulo: dados.titulo,
+      numero: fase.jogos,
+      cancelada: true,
+      teams: [presentes(cancelados[0]), presentes(cancelados[1])],
+      vencedor: '', perdedor: '', vencedores: [], perdedores: []
+    };
+    if (modoSalaCompartilhada) linha.phaseIndex = estado.faseAtual;
+    estado.historico.push(linha);
+    estado.gestao.mensagem = '';
+
+    // quem estava em quadra conta como quem acabou de sair (sem somar jogo). Durante a escolha
+    // fica com espera -1 para não ser escolhido de novo antes de quem estava fora; depois volta a 0.
+    pessoasCanceladas.forEach(nome => { obterStats(nome).espera = -1; });
+    const montou = montarPartidaNoLugarDaCancelada(fase, cancelados);
+    pessoasCanceladas.forEach(nome => { obterStats(nome).espera = 0; });
+    const faseNova = faseAtual();
+    if (faseNova.rotativoEstado && faseNova.rotativoEstado.espera) {
+      pessoasCanceladas.forEach(nome => { faseNova.rotativoEstado.espera[chavePessoa(nome)] = 0; });
+    }
+
+    // rede de segurança: sem partida nova diferente da cancelada, nada muda
+    if (!montou || !novaPartidaValida(faseNova, assinaturasCanceladas)) {
+      const restaurado = JSON.parse(copiaAntes);
+      plano = restaurado.plano;
+      estado = restaurado.estado;
+      if (linhasDoSorteio !== linhasAntes) {
+        linhasDoSorteio = linhasAntes;
+        window.dispatchEvent(new CustomEvent('fila-sorteio-atualizado', { detail: { linhas: linhasAntes } }));
+      }
+      acaoCompartilhadaAtual = 'state.update';
+      renderizar();
+      alert(TEXTO_SEM_OUTROS_TIMES);
+      return;
+    }
+
+    if (modoSalaCompartilhada) {
+      estado.placar = { ...(estado.placar || {}), a: 0, b: 0, seconds: 0, running: false, startedAt: null };
+    }
+    // no aparelho, o placar zera sozinho: a chave da partida muda porque o número do jogo subiu
+    finalizarAcao();
+  }
+
   function processarPedidoDeEncerramento(pedido) {
     if (!pedido || !estado || !plano || !faseAtual()) return false;
     const fase = faseAtual();
@@ -1232,6 +1452,7 @@ const Fila = (function () {
       });
     }
     estado.historico.forEach(jogo => {
+      if (jogo.cancelada) return;   // partida cancelada não conta no ranking
       contar(jogo.vencedores || [], true);
       contar(jogo.perdedores || [], false);
     });
@@ -1381,6 +1602,19 @@ const Fila = (function () {
       controles.appendChild(desfazer);
     }
 
+    // "Cancelar partida": só nos modos com fila. Desativado vai sem data-acao,
+    // para o controle da sala (setSharedControlsEnabled) não o reativar.
+    const cancelamento = situacaoDoCancelamento();
+    ultimaSituacaoDoCancelamento = JSON.stringify(cancelamento);
+    if (cancelamento) {
+      const botaoCancelar = criarBotao('btn-mini', 'Cancelar partida', 'cancelar-partida');
+      if (!cancelamento.pode) {
+        botaoCancelar.disabled = true;
+        botaoCancelar.removeAttribute('data-acao');
+      }
+      controles.appendChild(botaoCancelar);
+    }
+
     if (totalDeFases > 1) {
       const anterior = criarBotao('btn-mini', '‹ Rodada anterior', 'rodada-anterior');
       anterior.disabled = estado.faseAtual === 0;
@@ -1392,6 +1626,7 @@ const Fila = (function () {
       controles.appendChild(grupo);
     }
     caixa.appendChild(controles);
+    if (cancelamento && cancelamento.frase) caixa.appendChild(criar('div', 'small', cancelamento.frase));
 
     if (!modoSalaCompartilhada) {
       const linhaCompartilhar = criar('div', 'linha');
@@ -1564,9 +1799,20 @@ const Fila = (function () {
     const comTitulo = plano.fases.length > 1;
     estado.historico.forEach(jogo => {
       const prefixo = comTitulo ? jogo.titulo + ' · ' : '';
-      caixa.appendChild(criar('div', 'texto-linha',
-        prefixo + 'Jogo ' + jogo.numero + ': ' + jogo.vencedor + ' VENCEU ' + jogo.perdedor));
+      const resultado = jogo.cancelada
+        ? textoDoJogoCancelado(jogo)
+        : jogo.vencedor + ' VENCEU ' + jogo.perdedor;
+      caixa.appendChild(criar('div', 'texto-linha', prefixo + 'Jogo ' + jogo.numero + ': ' + resultado));
     });
+  }
+
+  // "A x B · CANCELADA"
+  function textoDoJogoCancelado(jogo) {
+    const lados = [0, 1].map(i => {
+      const time = Array.isArray(jogo.teams) ? jogo.teams[i] : null;
+      return Array.isArray(time) && time.length ? time.join(' + ') : 'sem participantes presentes';
+    });
+    return lados[0] + ' x ' + lados[1] + ' · CANCELADA';
   }
 
   // seletor de nível (1 a 3) de cada pessoa; visível só no cartão do organizador
@@ -1662,6 +1908,7 @@ const Fila = (function () {
         'ausentar-participante': 'participant.absent',
         'reativar-participante': 'participant.reactivate',
         'adicionar-participante': 'participant.add',
+        'cancelar-partida': 'match.cancel',
         'alternar-formato-modelo2': (modoSalaCompartilhada ? !!estado.gestao?.mudancaFormatoPendente : !!faseAtual()?.mudancaFormatoPendente) ? 'format.change.cancel' : 'format.change'
       })[action] || 'state.update';
     }
@@ -1679,6 +1926,7 @@ const Fila = (function () {
       case 'reativar-participante': reativarParticipante(id); break;
       case 'adicionar-participante': adicionarParticipante(); break;
       case 'alternar-formato-modelo2': alternarFormatoModelo2(); break;
+      case 'cancelar-partida': cancelarPartida(); break;
     }
   });
 
@@ -1755,6 +2003,13 @@ const Fila = (function () {
     if (modoSalaCompartilhada) return;
     if (evento.key === CHAVE_STORAGE) {
       carregar();
+      return;
+    }
+    // placar aberto em outra aba: redesenha a quadra só se o botão "Cancelar partida" mudar
+    if (evento.key === CHAVE_PLACAR) {
+      if (estado && plano && $('trackerQuadra') && JSON.stringify(situacaoDoCancelamento()) !== ultimaSituacaoDoCancelamento) {
+        renderizarQuadra();
+      }
       return;
     }
     if (evento.key !== CHAVE_PEDIDO_PLACAR || !evento.newValue) return;
