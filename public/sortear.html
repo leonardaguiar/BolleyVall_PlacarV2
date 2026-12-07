@@ -144,6 +144,7 @@
   #sharedProgress .shared-list{margin-top:14px;padding-top:12px;border-top:1px solid var(--line);}
   #sharedProgress .shared-list h2{font-size:13px;margin:0 0 8px;color:var(--ink-dim);font-weight:700;letter-spacing:.03em;text-transform:uppercase;}
   #sharedProgress ol,#sharedProgress ul{margin:0;padding-left:24px;font-size:14px;line-height:1.6;}
+  #sharedProgress #sharedTopTimes{list-style:none;padding-left:0;}
 </style>
 </head>
 <body>
@@ -184,6 +185,11 @@
       <h2>Ranking</h2>
       <ol id="sharedRanking"></ol>
       <p class="small" id="sharedRankingEmpty" hidden>O ranking aparece após a primeira partida.</p>
+    </section>
+    <section class="shared-list">
+      <h2>Top 5 times</h2>
+      <ul id="sharedTopTimes"></ul>
+      <p class="small" id="sharedTopTimesEmpty" hidden>O top 5 aparece após a primeira vitória.</p>
     </section>
   </details>
 
@@ -304,6 +310,7 @@
       <div id="trackerPlacarLista"></div>
     </details>
     <div class="card" id="trackerRanking"></div>
+    <div class="card" id="trackerTopTimes"></div>
     <div class="card"><button class="ghost" id="finishCompetition" type="button" hidden>Encerrar competição</button></div>
   </section>
 </div>

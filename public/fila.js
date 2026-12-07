@@ -1802,6 +1802,51 @@ const Fila = (function () {
     return (posicao + 1) + '. ' + jogador.nome + ' - ' + jogador.vitorias + sufixo + ' em ' + jogador.jogos + ' jogo(s)';
   }
 
+  // ---------- top 5 times (F-004) ----------
+  // Um "time" é o conjunto de pessoas de um lado ao fim da partida; a chave é assinaturaEquipe
+  // (ignora ordem e maiúsculas). Ordem: mais vitórias, menos jogos, maior saldo. Empatados em tudo
+  // dividem a posição (1, 2, 2, 4) e entram todos os times com posição 5 ou menor.
+  function calcularTopTimes(historico) {
+    const tabela = {};
+    function somar(nomes, venceu, saldo) {
+      if (!Array.isArray(nomes) || nomes.length === 0) return;   // lado sem ninguém presente não conta
+      const chave = assinaturaEquipe(nomes);
+      if (!tabela[chave]) {
+        const nome = nomes.map(String).sort((a, b) => a.localeCompare(b, 'pt-BR')).join(' + ');
+        tabela[chave] = { nome: nome, vitorias: 0, jogos: 0, saldo: 0 };
+      }
+      tabela[chave].jogos += 1;
+      if (venceu) tabela[chave].vitorias += 1;
+      tabela[chave].saldo += saldo;
+    }
+    (historico || []).forEach(jogo => {
+      if (!jogo || jogo.cancelada === true) return;   // partida cancelada não conta
+      const pontos = pontosDoJogo(jogo);               // sem placar: saldo 0
+      const saldoVencedor = pontos ? pontos.vencedor - pontos.perdedor : 0;
+      somar(jogo.vencedores, true, saldoVencedor);
+      somar(jogo.perdedores, false, -saldoVencedor);
+    });
+
+    const ordenados = Object.keys(tabela).map(chave => tabela[chave])
+      .filter(time => time.vitorias >= 1)
+      .sort((a, b) => b.vitorias - a.vitorias || a.jogos - b.jogos || b.saldo - a.saldo || a.nome.localeCompare(b.nome, 'pt-BR'));
+
+    // numeração esportiva calculada antes do corte (nunca slice(0, 5), para não cortar empatados)
+    ordenados.forEach((time, indice) => {
+      const anterior = ordenados[indice - 1];
+      const empatado = anterior && anterior.vitorias === time.vitorias && anterior.jogos === time.jogos && anterior.saldo === time.saldo;
+      time.posicao = empatado ? anterior.posicao : indice + 1;
+    });
+    return ordenados.filter(time => time.posicao <= 5);
+  }
+
+  // "1. Ana + Bia - 4 vitórias em 5 jogo(s) · saldo +12" (usado no cartão e no resumo do visualizador)
+  function textoDaLinhaDoTopTimes(time) {
+    const sufixo = time.vitorias === 1 ? ' vitória' : ' vitórias';
+    const saldo = time.saldo > 0 ? '+' + time.saldo : String(time.saldo);
+    return time.posicao + '. ' + time.nome + ' - ' + time.vitorias + sufixo + ' em ' + time.jogos + ' jogo(s) · saldo ' + saldo;
+  }
+
   // ranking completo em texto, com os filtros do sorteio e a assinatura do app
   function textoDoRanking() {
     const filtros = linhasDoSorteio.find(linha => linha[0] === 'm' && linha[1].indexOf('Filtros') === 0);
@@ -1893,6 +1938,7 @@ const Fila = (function () {
     renderizarHistorico();
     renderizarPlacarDosJogos();
     renderizarRanking();
+    renderizarTopTimes();
   }
 
   function linhaDoTimeEmQuadra(id, fase, dados) {
@@ -2306,12 +2352,23 @@ const Fila = (function () {
     return prefixo + 'Jogo ' + jogo.numero + ': ' + partes.join(' · ');
   }
 
-  function resultadoComPlacar(jogo) {
+  // Pontos marcados pelo time vencedor e pelo perdedor, ou null quando a partida não tem placar.
+  // scoreA/scoreB são de quadra[0]/quadra[1]; winnerSide diz qual dos dois venceu (na correção, inverte só ele).
+  // Usada pelo "Placar dos jogos" e pelo saldo do "Top 5 times", para os dois nunca divergirem.
+  function pontosDoJogo(jogo) {
     const ladoValido = jogo.winnerSide === 1 || jogo.winnerSide === 2;
-    const temPontos = ladoValido && ehPontuacao(jogo.scoreA) && ehPontuacao(jogo.scoreB);
-    if (!temPontos) return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar não registrado';
-    const pontosVencedor = jogo.winnerSide === 2 ? jogo.scoreB : jogo.scoreA;
-    const pontosPerdedor = jogo.winnerSide === 2 ? jogo.scoreA : jogo.scoreB;
+    if (!ladoValido || !ehPontuacao(jogo.scoreA) || !ehPontuacao(jogo.scoreB)) return null;
+    return {
+      vencedor: jogo.winnerSide === 2 ? jogo.scoreB : jogo.scoreA,
+      perdedor: jogo.winnerSide === 2 ? jogo.scoreA : jogo.scoreB
+    };
+  }
+
+  function resultadoComPlacar(jogo) {
+    const pontos = pontosDoJogo(jogo);
+    if (!pontos) return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar não registrado';
+    const pontosVencedor = pontos.vencedor;
+    const pontosPerdedor = pontos.perdedor;
     // pontos contrários ao vencedor só acontecem na correção (inclusive em salas anteriores à marca "corrigido")
     if (jogo.corrigido === true || pontosVencedor < pontosPerdedor) {
       return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar marcado ' + pontosVencedor + ' x ' + pontosPerdedor + ' · resultado corrigido';
@@ -2426,6 +2483,20 @@ const Fila = (function () {
     acoes.appendChild(criarBotao('btn-mini', 'Copiar ranking', 'copiar-ranking'));
     acoes.appendChild(criarBotao('btn-mini', 'PDF do ranking', 'pdf-ranking'));
     caixa.appendChild(acoes);
+  }
+
+  // cartão "Top 5 times", sempre aberto, sem botões
+  function renderizarTopTimes() {
+    const caixa = $('trackerTopTimes');
+    if (!caixa) return;
+    caixa.innerHTML = '';
+    caixa.appendChild(criar('h2', '', 'Top 5 times'));
+    const times = calcularTopTimes(estado.historico);
+    if (times.length === 0) {
+      caixa.appendChild(criar('div', 'etiqueta', 'AINDA SEM RESULTADOS'));
+      return;
+    }
+    times.forEach(time => caixa.appendChild(criar('div', 'texto-linha', textoDaLinhaDoTopTimes(time))));
   }
 
   // ---------- cliques ----------
@@ -2580,7 +2651,9 @@ const Fila = (function () {
     quantidadeDeJogos: quantidadeDeJogos,
     trocarLados: trocarLados,
     processarPedidoPendente: processarPedidoPendente,
-    textoDoPlacarDoJogo: textoDoPlacarDoJogo
+    textoDoPlacarDoJogo: textoDoPlacarDoJogo,
+    calcularTopTimes: calcularTopTimes,
+    textoDaLinhaDoTopTimes: textoDaLinhaDoTopTimes
   };
 
 })();

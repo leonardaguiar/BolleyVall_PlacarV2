@@ -1266,11 +1266,14 @@
       .map(([name, row]) => ({ name, ...row }))
       .sort((a, b) => b.wins - a.wins || a.games - b.games || a.name.localeCompare(b.name, 'pt-BR'))
       .map(player => `${player.name} · ${player.wins} vitória(s) em ${player.games} jogo(s)`);
+    // F-004: mesmas funções do cartão "Top 5 times" do Sortear, para as listas serem idênticas
+    const topTeams = Fila.calcularTopTimes(session.state?.historico || []).map(Fila.textoDaLinhaDoTopTimes);
     mostrarVencedorPermaneceCompartilhado(session, phase);
     preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue, 'Sem times aguardando.');
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedScores', 'sharedScoresEmpty', scoreRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');
+    preencherResumoCompartilhado('sharedTopTimes', 'sharedTopTimesEmpty', topTeams, 'O top 5 aparece após a primeira vitória.');
     const time = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(Date.now());
     $('sharedStatus').textContent = `Conectado · Atualizado ${time} · Revisão ${session.revision}`;
   }
