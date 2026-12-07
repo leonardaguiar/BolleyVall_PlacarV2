@@ -861,8 +861,12 @@
         if (response.status === 409) {
           sharedPendingSnapshots = [];
           await carregarSalaOrganizador({ aplicar: true });
-          // mostra o motivo do servidor (ex.: "Um ponto foi marcado…" no cancelamento de partida)
-          $('sharedOrganizerStatus').textContent = result.error || 'A sala mudou em outro aparelho; estado atualizado.';
+          // mostra o motivo do servidor (ex.: "Um ponto foi marcado…" no cancelamento de partida).
+          // Substituição recusada porque a sala mudou (revisão): pede para abrir a substituição de novo.
+          const substituicaoForaDeHora = next.actionType === 'player.substitute' && result.currentRevision !== undefined;
+          $('sharedOrganizerStatus').textContent = substituicaoForaDeHora
+            ? 'A partida mudou. Abra a substituição de novo.'
+            : result.error || 'A sala mudou em outro aparelho; estado atualizado.';
         } else throw new Error(result.error || 'Não foi possível sincronizar a alteração.');
       } else {
         sharedPendingSnapshots.shift();
@@ -1233,10 +1237,14 @@
       return team + (item.jogou ? ' · já jogou' : '');
     });
     const cancelledSide = team => (Array.isArray(team) && team.length ? team.join(' + ') : 'sem participantes presentes');
+    // F-002: " · Substituição: Lucas no lugar de Pedro; Carla no lugar de Lucas"
+    const substitutionNote = match => Array.isArray(match.substituicoes) && match.substituicoes.length
+      ? ' · Substituição: ' + match.substituicoes.map(item => `${item.entra} no lugar de ${item.sai}`).join('; ')
+      : '';
     const historyRows = [...(session.state?.historico || [])].slice(-5).reverse().map(match =>
-      match.cancelada
+      (match.cancelada
         ? `${cancelledSide(match.teams?.[0])} x ${cancelledSide(match.teams?.[1])} · CANCELADA`
-        : `${match.vencedor || 'Vencedor'} VENCEU ${match.perdedor || 'adversário'}`
+        : `${match.vencedor || 'Vencedor'} VENCEU ${match.perdedor || 'adversário'}`) + substitutionNote(match)
     );
     const counts = new Map();
     for (const match of session.state?.historico || []) {

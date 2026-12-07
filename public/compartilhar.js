@@ -147,9 +147,25 @@ const Compartilhar = (function () {
   const ehInteiroEntre = (valor, minimo, maximo) =>
   Number.isInteger(valor) && valor >= minimo && valor <= maximo;
 
+  // F-002: trocas da partida ({ entra, sai } com textos), opcionais
+  const ehListaDeSubstituicoes = lista => lista === undefined
+    || (Array.isArray(lista) && lista.every(item => !!item && typeof item.entra === 'string' && typeof item.sai === 'string'));
+
+  // F-002: { "idDoTime:posição": dono } das trocas "só nesta partida", opcional
+  function ehVagasTemporariasValidas(vagas, quantidadeDeTimes) {
+    if (vagas === undefined) return true;
+    if (!vagas || typeof vagas !== 'object' || Array.isArray(vagas)) return false;
+    return Object.keys(vagas).every(chave => {
+      const partes = /^(\d+):(\d+)$/.exec(chave);
+      return !!partes && Number(partes[1]) < quantidadeDeTimes && typeof vagas[chave] === 'string';
+    });
+  }
+
   function ehFaseDoAndamentoValida(fase, quantidadeDeTimes) {
     const ehIdDeTime = id => ehInteiroEntre(id, 0, quantidadeDeTimes - 1);
     return !!fase
+      && ehVagasTemporariasValidas(fase.vagasTemporarias, quantidadeDeTimes)
+      && ehListaDeSubstituicoes(fase.substituicoes)
       && Array.isArray(fase.quadra) && fase.quadra.length === 2 && fase.quadra.every(ehIdDeTime)
       && Array.isArray(fase.fila)
       && fase.fila.every(item => !!item && ehIdDeTime(item.id) && typeof item.jogou === 'boolean')
@@ -169,7 +185,8 @@ const Compartilhar = (function () {
   }
 
   function ehJogoDoHistoricoValido(jogo) {
-    if (jogo && jogo.cancelada === true) return ehJogoCanceladoValido(jogo);
+    if (!jogo || !ehListaDeSubstituicoes(jogo.substituicoes)) return false;
+    if (jogo.cancelada === true) return ehJogoCanceladoValido(jogo);
     return !!jogo
       && typeof jogo.titulo === 'string'
       && Number.isInteger(jogo.numero)
@@ -202,7 +219,7 @@ const Compartilhar = (function () {
 
   // Monta o link completo. Com "comAndamento", leva também o andamento atual do baba.
   async function gerarLink(comAndamento) {
-    const sorteio = Fila.obterSorteio();     // { plano, linhas, formulario } ou null
+    const sorteio = Fila.obterSorteio(!comAndamento);     // { plano, linhas, formulario } ou null; sem andamento, com os donos nas vagas
     if (!sorteio) return null;
 
     const dados = {

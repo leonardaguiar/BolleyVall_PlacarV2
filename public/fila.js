@@ -24,6 +24,10 @@ const Fila = (function () {
   let modoSalaCompartilhada = false;
   let acaoCompartilhadaAtual = 'state.update';
   let ultimaSituacaoDoCancelamento = null;   // estado do botão "Cancelar partida" no último desenho
+  // painel "Substituir jogador": fica em memória (fora do DOM) para sobreviver ao redesenho da sala.
+  // { chave, sai, entra, valePara } — chave = partida em quadra quando o painel foi aberto
+  let painelSubstituicao = null;
+  let avisoSubstituicao = null;              // { chave, texto }: aviso mostrado no cartão da partida atual
   const TEXTO_REGRAS_DUPLA_MODELO2 = 'A fila do acompanhamento coloca primeiro quem está há mais tempo sem jogar e escolhe o parceiro priorizando duplas inéditas, equilíbrio de níveis e quem jogou menos.';
   const TIPO_FORMATO = ['trio-rotativo','trio-rotativo-modelo2','trio-fixo','dupla-dinamica','dupla-dinamica-modelo2','dupla-fixa','dupla-rodadas'];
 
@@ -603,7 +607,7 @@ const Fila = (function () {
 
   function completarFilaModelo2(fase){
     const modelo=fase.modelo2;if(!modelo) return;
-    const emQuadra=new Set(fase.quadra.flatMap(id=>dadosDaFase().times[id]||[]).map(chavePessoa));
+    const emQuadra=nomesReservadosParaAQuadra(fase);   // inclui quem volta à quadra no fim da partida (F-002)
     const reservados=new Set(fase.fila.flatMap(item=>dadosDaFase().times[item.id]||[]).map(chavePessoa));
     const disponiveis=ativos().filter(p=>!emQuadra.has(chavePessoa(p.n))&&!reservados.has(chavePessoa(p.n)));
     const vagas=Math.min(2-fase.fila.length,Math.floor(disponiveis.length/modelo.tamanho));
@@ -755,7 +759,8 @@ const Fila = (function () {
       adicionarTimesNaFila(fase,gerarFilaDinamica(participantes,2,config,fase));
     }else{
       fase.rotativo=null;fase.dinamico=false;dadosDaFase().rotativo=null;dadosDaFase().dinamico=false;
-      const nomesQuadra=new Set((fase.quadra||[]).flatMap(id=>dadosDaFase().times[id]||[]).map(chavePessoa));
+      // quem está em quadra e quem volta a ela no fim da partida (dono de vaga) não entra em time novo da fila
+      const nomesQuadra=nomesReservadosParaAQuadra(fase);
       const fora=participantes.filter(p=>!nomesQuadra.has(chavePessoa(p.n)));
       adicionarTimesNaFila(fase,gruposFixos(fora,k,config).map(t=>t.map(p=>p.n)));
     }
@@ -958,14 +963,275 @@ const Fila = (function () {
     return {substitutos:substituidos,semReserva:semReserva,refez:false};
   }
 
+  // ---------- substituir jogador (F-002) ----------
+  // Dono da vaga: fase.vagasTemporarias guarda só as vagas em que quem ocupa NÃO é o dono,
+  // no formato { "idDoTime:posição": dono }. Sem registro, o dono é quem ocupa a vaga.
+  // fase.substituicoes lista as trocas da partida atual, em ordem: { entra, sai, definitiva }.
+  // Os dois campos são apagados quando a partida termina (ou é cancelada), depois de devolver as vagas.
+  const TEXTO_PARTIDA_MUDOU = 'A partida mudou. Abra a substituição de novo.';
+  const TEXTO_INDISPONIVEL = 'Essa pessoa não está mais disponível para entrar.';
+  const TEXTO_SEM_CANDIDATOS = 'Não há ninguém fora da quadra para entrar';
+  const TEXTO_VALE_PARA = 'Só nesta partida: ao fim da partida a vaga volta para quem é do time. Definitiva: quem entra passa a ser do time.';
+  const TIPOS_COM_TIMES_FIXOS = ['dupla-fixa','trio-fixo'];
+
+  // dupla/trio fixo (com ou sem rodadas): quem entra pode vir de um time da fila (regra 14)
+  function temTimesNaFila(){
+    return TIPOS_COM_TIMES_FIXOS.includes(plano.configuracao?.tipo) && dadosDaFase().modo==='fila';
+  }
+  // dupla/trio fixo SEM rodadas: só aqui o painel pergunta "Vale para" (regra 15)
+  function ehModoFixo(){
+    return temTimesNaFila() && plano.fases.length===1;
+  }
+
+  const chaveDaVaga=(id,posicao)=>id+':'+posicao;
+  const vagaDaChave=chave=>{ const [id,posicao]=chave.split(':').map(Number); return {id,posicao}; };
+  const vagasDaFase=fase=>(fase&&fase.vagasTemporarias&&typeof fase.vagasTemporarias==='object')?fase.vagasTemporarias:{};
+
+  function gravarVagas(fase,vagas){
+    if(Object.keys(vagas).length) fase.vagasTemporarias=vagas;
+    else delete fase.vagasTemporarias;
+  }
+
+  // posição da pessoa dentro dos times "ids": { id, posicao } ou null
+  function vagaDe(nome,ids){
+    const chave=chavePessoa(nome), times=dadosDaFase().times;
+    for(const id of ids){
+      const posicao=(times[id]||[]).findIndex(n=>chavePessoa(n)===chave);
+      if(posicao>=0) return {id,posicao};
+    }
+    return null;
+  }
+
+  // quem está em quadra mais os donos das vagas temporárias dos times em quadra (voltam no fim da partida)
+  function nomesReservadosParaAQuadra(fase){
+    const times=dadosDaFase().times, vagas=vagasDaFase(fase);
+    const nomes=(fase.quadra||[]).flatMap(id=>times[id]||[]);
+    Object.keys(vagas).forEach(chave=>{ if((fase.quadra||[]).includes(vagaDaChave(chave).id)) nomes.push(vagas[chave]); });
+    return new Set(nomes.map(chavePessoa));
+  }
+
+  // Põe cada dono de volta na sua vaga, sem mexer na fase. Dono ausente não volta (quem ocupa fica).
+  // Mesma regra de returnSlotsToOwners em app/s/[id]/page.jsx e lib/server/session-commands.js:
+  // as três precisam continuar iguais.
+  function aplicarDonosNasVagas(times,vagas,ausentes){
+    Object.keys(vagas).forEach(chave=>{
+      const {id,posicao}=vagaDaChave(chave), dono=vagas[chave], time=times[id];
+      if(!Array.isArray(time)||!(posicao>=0&&posicao<time.length)||typeof dono!=='string'||ausentes.has(chavePessoa(dono))) return;
+      time[posicao]=dono;
+    });
+  }
+
+  // fim (ou cancelamento) da partida: cada vaga volta para o dono; quem não é dono de nenhuma fica nas reservas
+  function devolverVagasAosDonos(fase,dados){
+    aplicarDonosNasVagas(dados.times,vagasDaFase(fase),new Set(estado.gestao.ausentes.map(chavePessoa)));
+    delete fase.vagasTemporarias;
+    delete fase.substituicoes;
+  }
+
+  // apaga registros de times que saíram da quadra e da fila e os de quem voltou à própria vaga
+  function limparVagasSemTime(fase){
+    if(!fase?.vagasTemporarias) return;
+    const ids=new Set([...(fase.quadra||[]),...(fase.fila||[]).map(item=>item.id)]);
+    const vagas={...fase.vagasTemporarias}, times=dadosDaFase().times;
+    Object.keys(vagas).forEach(chave=>{
+      const {id,posicao}=vagaDaChave(chave), ocupante=(times[id]||[])[posicao];
+      if(!ids.has(id)||ocupante===undefined||chavePessoa(ocupante)===chavePessoa(vagas[chave])) delete vagas[chave];
+    });
+    gravarVagas(fase,vagas);
+  }
+
+  // regra 21: o dono marcado como ausente perde a vaga; quem a ocupa passa a ser o dono
+  function tornarDefinitivasAsVagasDe(fase,nome){
+    if(!fase?.vagasTemporarias) return;
+    const vagas={...fase.vagasTemporarias};
+    Object.keys(vagas).forEach(chave=>{ if(chavePessoa(vagas[chave])===chavePessoa(nome)) delete vagas[chave]; });
+    gravarVagas(fase,vagas);
+  }
+
+  // depois de ausência, reativação ou nova pessoa: se a quadra foi refeita, as trocas eram de outra partida
+  function ajustarVagasAposParticipantes(chaveAntes){
+    const fase=faseAtual();
+    if(!fase) return;
+    if(chaveDaPartidaAtual()!==chaveAntes){ delete fase.vagasTemporarias; delete fase.substituicoes; return; }
+    limparVagasSemTime(fase);
+  }
+
+  // quem pode entrar: ativos fora da quadra, quem espera há mais tempo primeiro (mesma ordem das reservas do Modelo 2)
+  function candidatosParaEntrar(){
+    const fase=faseAtual(), times=dadosDaFase().times;
+    const emQuadra=new Set(fase.quadra.flatMap(id=>times[id]||[]).map(chavePessoa));
+    const idsDaFila=temTimesNaFila()?fase.fila.map(item=>item.id):[];
+    return ativos().filter(p=>!emQuadra.has(chavePessoa(p.n)))
+      .sort((a,b)=>{
+        const sa=obterStats(a.n),sb=obterStats(b.n);
+        return sb.espera-sa.espera||sa.partidas-sb.partidas||a.n.localeCompare(b.n,'pt-BR');
+      })
+      .map(p=>{
+        const vaga=vagaDe(p.n,idsDaFila);
+        return {nome:p.n,vaga:vaga,rotulo:vaga?rotulo(vaga.id):''};
+      });
+  }
+
+  // null: sem partida em quadra. Senão { pode, frase }.
+  function situacaoDaSubstituicao(){
+    const fase=faseAtual();
+    if(!fase||!Array.isArray(fase.quadra)||fase.quadra.length!==2) return null;
+    if(dadosDaFase().modo==='jogo'&&fase.vencedor!==null&&fase.vencedor!==undefined) return null;
+    if(fase.bloqueada||ativos().length<4) return {pode:false,frase:''};   // o aviso vermelho já explica
+    if(!candidatosParaEntrar().length) return {pode:false,frase:TEXTO_SEM_CANDIDATOS};
+    return {pode:true,frase:''};
+  }
+
+  // modo misto: aviso (sem bloquear) quando o time passa do limite de homens configurado (regra 12)
+  function avisoDoMisto(nomes,id){
+    const config=plano.configuracao||{}, cap=config.cap;
+    if(!config.misto||!cap||!Number.isInteger(Number(cap.N))||nomes.length!==3) return '';
+    const generos=new Map(normalizarParticipantes().map(p=>[chavePessoa(p.n),p.g]));
+    const homens=nomes.filter(n=>generos.get(chavePessoa(n))==='M').length;
+    const limite=Number(cap.N);
+    if(cap.exact?homens===limite:homens<=limite) return '';
+    return 'Atenção: '+rotulo(id)+' ficou com '+homens+(homens===1?' homem':' homens')+'; o limite configurado é '+(cap.exact?'exatamente ':'')+limite+'.';
+  }
+
+  // avisos do misto para a troca "entra no lugar de sai" (times = formação depois da troca)
+  function avisosDaTroca(timeDaQuadra,idDaQuadra,timeDaFila,idDaFila){
+    return [avisoDoMisto(timeDaQuadra,idDaQuadra),timeDaFila?avisoDoMisto(timeDaFila,idDaFila):''].filter(Boolean).join(' ');
+  }
+
+  // "Carla entrou no lugar de Ana. (só nesta partida)"
+  function textoDaSubstituicao(item){
+    let texto=item.entra+' entrou no lugar de '+item.sai+'.';
+    if(item.definitiva===false) texto+=' (só nesta partida)';
+    else if(item.definitiva===true) texto+=item.donoAusente?' (definitiva, porque '+item.donoAusente+' está ausente)':' (definitiva)';
+    return texto;
+  }
+
+  function abrirPainelSubstituicao(){
+    const situacao=situacaoDaSubstituicao();
+    if(!situacao||!situacao.pode) return;
+    painelSubstituicao={chave:chaveDaPartidaAtual(),sai:'',entra:'',valePara:''};
+    avisoSubstituicao=null;
+    renderizarQuadra();
+  }
+
+  // "Voltar": nada muda
+  function fecharPainelSubstituicao(){
+    painelSubstituicao=null;
+    renderizarQuadra();
+  }
+
+  // escolhas do painel: só atualizam a memória e redesenham; não salvam nem enviam nada
+  function escolherNaSubstituicao(acao,valor){
+    if(!painelSubstituicao) return;
+    if(acao==='substituir-sai') painelSubstituicao.sai=valor;
+    else if(acao==='substituir-entra') painelSubstituicao.entra=valor;
+    else if(acao==='substituir-vale') painelSubstituicao.valePara=valor;
+    renderizarQuadra();
+  }
+
+  function painelCompleto(){
+    const p=painelSubstituicao;
+    return !!p&&!!p.sai&&!!p.entra&&chavePessoa(p.sai)!==chavePessoa(p.entra)
+      &&(!ehModoFixo()||p.valePara==='partida'||p.valePara==='definitiva');
+  }
+
+  function recusarSubstituicao(texto){
+    acaoCompartilhadaAtual='state.update';
+    painelSubstituicao=null;
+    renderizar();
+    if(texto) alert(texto);
+  }
+
+  // "Confirmar substituição"
+  function substituirJogador(){
+    const painel=painelSubstituicao;
+    if(!painel){acaoCompartilhadaAtual='state.update';return;}
+    if(painel.chave!==chaveDaPartidaAtual()) return recusarSubstituicao(TEXTO_PARTIDA_MUDOU);
+    const situacao=situacaoDaSubstituicao();
+    if(!situacao) return recusarSubstituicao(TEXTO_PARTIDA_MUDOU);
+    if(!situacao.pode) return recusarSubstituicao(situacao.frase||TEXTO_PARTIDA_MUDOU);
+    if(!painelCompleto()){acaoCompartilhadaAtual='state.update';return;}
+    const fase=faseAtual(), dados=dadosDaFase(), fixo=ehModoFixo();
+    const C=vagaDe(painel.sai,fase.quadra);
+    if(!C) return recusarSubstituicao(TEXTO_PARTIDA_MUDOU);
+    const candidato=candidatosParaEntrar().find(c=>chavePessoa(c.nome)===chavePessoa(painel.entra));
+    if(!candidato) return recusarSubstituicao(TEXTO_INDISPONIVEL);
+
+    guardarParaDesfazer();
+    const sai=dados.times[C.id][C.posicao], entra=candidato.nome, S=candidato.vaga;   // S: vaga num time da fila (regra 14)
+    const chaveC=chaveDaVaga(C.id,C.posicao), chaveS=S?chaveDaVaga(S.id,S.posicao):null;
+    const vagas={...vagasDaFase(fase)};
+    const donoC=vagas[chaveC]??sai, donoS=S?(vagas[chaveS]??entra):null;
+
+    // a troca em si: muda quem ocupa as vagas (placar, sequência e número do jogo não mudam)
+    dados.times[C.id]=dados.times[C.id].slice(); dados.times[C.id][C.posicao]=entra;
+    if(S){ dados.times[S.id]=dados.times[S.id].slice(); dados.times[S.id][S.posicao]=sai; }
+
+    // dono das vagas (regras 16 a 20)
+    const definitiva=fixo&&painel.valePara==='definitiva';
+    if(!definitiva){
+      vagas[chaveC]=donoC;                  // "só nesta partida" (e todos os modos sem a pergunta)
+      if(S) vagas[chaveS]=donoS;
+    }else{
+      delete vagas[chaveC];                 // quem entrou vira dono da vaga
+      if(S) vagas[chaveS]=chavePessoa(donoS)===chavePessoa(entra)?donoC:donoS;   // a vaga aberta na fila fica com o antigo dono
+      // uma vaga por dono: se quem entrou era dono de outra vaga, aquela troca vira definitiva
+      Object.keys(vagas).forEach(chave=>{ if(chave!==chaveS&&chavePessoa(vagas[chave])===chavePessoa(entra)) delete vagas[chave]; });
+    }
+    // dono ausente não recebe a vaga de volta: a troca vale como definitiva
+    const ausentes=new Set(estado.gestao.ausentes.map(chavePessoa));
+    let donoAusente='';
+    Object.keys(vagas).forEach(chave=>{
+      if(!ausentes.has(chavePessoa(vagas[chave]))) return;
+      if(chave===chaveC) donoAusente=vagas[chave];
+      delete vagas[chave];
+    });
+    // quem voltou à própria vaga não precisa de registro
+    Object.keys(vagas).forEach(chave=>{
+      const {id,posicao}=vagaDaChave(chave), ocupante=(dados.times[id]||[])[posicao];
+      if(ocupante===undefined||chavePessoa(ocupante)===chavePessoa(vagas[chave])) delete vagas[chave];
+    });
+    gravarVagas(fase,vagas);
+
+    // quem sai conta como quem acabou de sair da quadra, sem somar jogo (regra 13)
+    obterStats(sai).espera=0;
+    if(fase.rotativoEstado&&fase.rotativoEstado.espera) fase.rotativoEstado.espera[chavePessoa(sai)]=0;
+
+    // Modelo 2: time preparado com alguém que está (ou volta) em quadra é refeito
+    if(fase.modelo2){
+      const reservados=nomesReservadosParaAQuadra(fase);
+      fase.fila=fase.fila.filter(item=>!(dados.times[item.id]||[]).some(n=>reservados.has(chavePessoa(n))));
+      completarFilaModelo2(fase);
+    }
+
+    const item={entra:entra,sai:sai,definitiva:fixo?(definitiva||!!donoAusente):null};
+    if(fixo&&!definitiva&&donoAusente) item.donoAusente=donoAusente;
+    fase.substituicoes=[...(Array.isArray(fase.substituicoes)?fase.substituicoes:[]),item];
+    estado.gestao.mensagem=textoDaSubstituicao(item);
+    painelSubstituicao=null;
+    finalizarAcao();   // na sala, envia com actionType 'player.substitute'
+  }
+
+  // observação do histórico: " · Substituição: Lucas no lugar de Pedro; Carla no lugar de Lucas"
+  function textoDasSubstituicoesDoJogo(jogo){
+    const lista=Array.isArray(jogo.substituicoes)?jogo.substituicoes:[];
+    return lista.length?' · Substituição: '+lista.map(s=>s.entra+' no lugar de '+s.sai).join('; '):'';
+  }
+
+  // lista {entra, sai} gravada na linha do histórico
+  const substituicoesParaOHistorico=fase=>(Array.isArray(fase.substituicoes)?fase.substituicoes:[]).map(s=>({entra:s.entra,sai:s.sai}));
+
   function registrarAusencia(indice){
     const participante=normalizarParticipantes()[indice];if(!participante)return;
     guardarParaDesfazer();
     const nome=participante.n,key=chavePessoa(nome),fase=faseAtual(),dados=dadosDaFase();
     if(!estado.gestao.ausentes.some(n=>chavePessoa(n)===key)) estado.gestao.ausentes.push(nome);
     estado.gestao.novosAposJogo=(estado.gestao.novosAposJogo||[]).filter(n=>chavePessoa(n)!==key);
+    const chaveAntes=chaveDaPartidaAtual();
+    tornarDefinitivasAsVagasDe(fase,nome);   // regra 21: a vaga não volta para quem está ausente
     const resultado=substituirAusentesNaPartida(fase,dados);
     if(!resultado.refez) atualizarProgramacaoAposParticipantes();
+    ajustarVagasAposParticipantes(chaveAntes);
     if(ativos().length<4){
       const plural=resultado.semReserva.length>1;
       estado.gestao.mensagem=resultado.semReserva.length
@@ -990,8 +1256,10 @@ const Fila = (function () {
     estado.gestao.ausentes=estado.gestao.ausentes.filter(n=>chavePessoa(n)!==chavePessoa(participante.n));
     obterStats(participante.n).espera=0;
     estado.gestao.mensagem='Participante reativado para os próximos sorteios.';
+    const chaveAntes=chaveDaPartidaAtual();
     solicitarRetornoParaTrio();
     atualizarProgramacaoAposParticipantes();
+    ajustarVagasAposParticipantes(chaveAntes);
     if(!estado.gestao.mensagem) estado.gestao.mensagem='Participante reativado para os próximos sorteios.';
     finalizarAcao();
   }
@@ -1008,9 +1276,11 @@ const Fila = (function () {
     niveisDoPlano()[chavePessoa(nome)]=nivel;
     estado.gestao.stats[chavePessoa(nome)]={espera:0,partidas:0};
     (estado.gestao.novosAposJogo||(estado.gestao.novosAposJogo=[])).push(chavePessoa(nome));
+    const chaveAntes=chaveDaPartidaAtual();
     solicitarRetornoParaTrio();
     const resultado=substituirAusentesNaPartida(faseAtual(),dadosDaFase());
     if(!resultado.refez) atualizarProgramacaoAposParticipantes();
+    ajustarVagasAposParticipantes(chaveAntes);
     if(ativos().length<4){
       estado.gestao.mensagem=resultado.semReserva.length
         ?'Pessoa adicionada, mas ainda não há reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.'
@@ -1128,17 +1398,22 @@ const Fila = (function () {
     const textoTime=nomes=>nomes.length?nomes.join(' + '):'sem participantes presentes';
 
     fase.jogos += 1;
-    estado.historico.push({
+    const linha = {
       titulo: dados.titulo,
       numero: fase.jogos,
       vencedor: textoTime(vencedoresPresentes),        // ausentes mantidos como referência visual não contam no histórico
       perdedor: textoTime(perdedoresPresentes),
-      vencedores: vencedoresPresentes,                 // usados pelo ranking
+      vencedores: vencedoresPresentes,                 // usados pelo ranking (formação que terminou a partida)
       perdedores: perdedoresPresentes
-    });
+    };
+    const substituicoes = substituicoesParaOHistorico(fase);
+    if (substituicoes.length) linha.substituicoes = substituicoes;
+    estado.historico.push(linha);
 
     atualizarEspera(fase);
     estado.gestao.novosAposJogo=[];
+    // F-002: as vagas voltam aos donos antes de o time seguir para o próximo passo da fila
+    devolverVagasAosDonos(fase, dados);
 
     if(ativos().length<4){
       fase.bloqueada=true;fase.fila=[];
@@ -1335,10 +1610,9 @@ const Fila = (function () {
     guardarParaDesfazer();
 
     const cancelados = fase.quadra.slice();
-    const assinaturasCanceladas = cancelados.map(id => assinaturaEquipe(dados.times[id] || []));
     const ausentes = new Set(estado.gestao.ausentes.map(chavePessoa));
     const presentes = id => (dados.times[id] || []).filter(nome => !ausentes.has(chavePessoa(nome)));
-    const pessoasCanceladas = cancelados.flatMap(presentes);
+    const pessoasEmQuadra = cancelados.flatMap(presentes);
 
     // a partida ocupa um número de jogo e fica no histórico sem vencedor
     fase.jogos += 1;
@@ -1350,8 +1624,18 @@ const Fila = (function () {
       vencedor: '', perdedor: '', vencedores: [], perdedores: []
     };
     if (modoSalaCompartilhada) linha.phaseIndex = estado.faseAtual;
+    const substituicoes = substituicoesParaOHistorico(fase);
+    if (substituicoes.length) linha.substituicoes = substituicoes;
     estado.historico.push(linha);
     estado.gestao.mensagem = '';
+
+    // F-002: as vagas voltam aos donos antes de os times irem para a fila. A rede de segurança
+    // compara com os times que de fato voltam à fila (depois da devolução).
+    devolverVagasAosDonos(fase, dados);
+    const assinaturasCanceladas = cancelados.map(id => assinaturaEquipe(dados.times[id] || []));
+    const chavesCanceladas = new Set();
+    const pessoasCanceladas = [...pessoasEmQuadra, ...cancelados.flatMap(presentes)]
+      .filter(nome => !chavesCanceladas.has(chavePessoa(nome)) && chavesCanceladas.add(chavePessoa(nome)));
 
     // quem estava em quadra conta como quem acabou de sair (sem somar jogo). Durante a escolha
     // fica com espera -1 para não ser escolhido de novo antes de quem estava fora; depois volta a 0.
@@ -1579,6 +1863,94 @@ const Fila = (function () {
     return linha;
   }
 
+  // "Só nesta partida: Carla no lugar de Ana", uma linha por vaga temporária do time (regra 37)
+  function linhasSoNestaPartida(fase, id) {
+    const vagas = vagasDaFase(fase), time = dadosDaFase().times[id] || [];
+    return Object.keys(vagas)
+      .map(chave => ({ ...vagaDaChave(chave), dono: vagas[chave] }))
+      .filter(vaga => vaga.id === id && time[vaga.posicao] !== undefined)
+      .sort((a, b) => a.posicao - b.posicao)
+      .map(vaga => 'Só nesta partida: ' + time[vaga.posicao] + ' no lugar de ' + vaga.dono);
+  }
+
+  // mensagem da última troca, com o aviso do misto quando o time ficou fora do limite
+  function textoDaUltimaTroca(fase, item) {
+    const times = dadosDaFase().times;
+    const naQuadra = vagaDe(item.entra, fase.quadra);
+    const naFila = temTimesNaFila() ? vagaDe(item.sai, fase.fila.map(i => i.id)) : null;
+    const aviso = naQuadra ? avisosDaTroca(times[naQuadra.id], naQuadra.id, naFila ? times[naFila.id] : null, naFila ? naFila.id : null) : '';
+    return textoDaSubstituicao(item) + (aviso ? ' ' + aviso : '');
+  }
+
+  function criarSeletorDoPainel(rotuloDoCampo, acao, valorAtual, grupos) {
+    const campo = criar('label', 'field');
+    campo.appendChild(criar('span', '', rotuloDoCampo));
+    const seletor = criar('select', '', undefined, { 'data-acao': acao });
+    seletor.appendChild(criar('option', '', 'Escolha…', { value: '' }));
+    grupos.forEach(grupo => {
+      const destino = grupo.rotulo ? criar('optgroup', '', undefined, { label: grupo.rotulo }) : seletor;
+      grupo.opcoes.forEach(opcao => {
+        const elemento = criar('option', '', opcao.texto, { value: opcao.valor });
+        if (valorAtual && chavePessoa(opcao.valor) === chavePessoa(valorAtual)) elemento.selected = true;
+        destino.appendChild(elemento);
+      });
+      if (destino !== seletor) seletor.appendChild(destino);
+    });
+    campo.appendChild(seletor);
+    return campo;
+  }
+
+  // painel aberto dentro do cartão da quadra (regra 35); o próprio painel é a confirmação
+  function criarPainelSubstituicao(fase) {
+    const painel = criar('div', 'painel-substituicao');
+    const times = dadosDaFase().times;
+    const escolha = painelSubstituicao;
+
+    painel.appendChild(criarSeletorDoPainel('Quem sai', 'substituir-sai', escolha.sai,
+      fase.quadra.map(id => ({ rotulo: rotulo(id), opcoes: (times[id] || []).map(nome => ({ valor: nome, texto: nome })) }))));
+
+    const candidatos = candidatosParaEntrar();
+    painel.appendChild(criarSeletorDoPainel('Quem entra', 'substituir-entra', escolha.entra,
+      [{ rotulo: '', opcoes: candidatos.map(c => ({ valor: c.nome, texto: c.rotulo ? c.nome + ' (' + c.rotulo + ')' : c.nome })) }]));
+
+    if (ehModoFixo()) {
+      painel.appendChild(criar('div', 'small', 'Vale para'));
+      const opcoes = criar('div', 'genero-radio', undefined, { role: 'radiogroup', 'aria-label': 'Vale para' });
+      [['partida', 'Só nesta partida'], ['definitiva', 'Definitiva para o time']].forEach(([valor, texto]) => {
+        const rotuloOpcao = criar('label');
+        const radio = criar('input', '', undefined, { type: 'radio', name: 'substituirValePara', value: valor, 'data-acao': 'substituir-vale' });
+        radio.checked = escolha.valePara === valor;
+        rotuloOpcao.appendChild(radio);
+        rotuloOpcao.appendChild(document.createTextNode(' ' + texto));
+        opcoes.appendChild(rotuloOpcao);
+      });
+      painel.appendChild(opcoes);
+      painel.appendChild(criar('div', 'small', TEXTO_VALE_PARA));
+    }
+
+    // aviso do misto, antes de confirmar (não bloqueia)
+    const C = escolha.sai ? vagaDe(escolha.sai, fase.quadra) : null;
+    const candidato = candidatos.find(c => chavePessoa(c.nome) === chavePessoa(escolha.entra || ''));
+    if (C && candidato && chavePessoa(escolha.sai) !== chavePessoa(candidato.nome)) {
+      const timeDaQuadra = times[C.id].slice(); timeDaQuadra[C.posicao] = candidato.nome;
+      let timeDaFila = null;
+      if (candidato.vaga) { timeDaFila = times[candidato.vaga.id].slice(); timeDaFila[candidato.vaga.posicao] = times[C.id][C.posicao]; }
+      const aviso = avisosDaTroca(timeDaQuadra, C.id, timeDaFila, candidato.vaga ? candidato.vaga.id : null);
+      if (aviso) painel.appendChild(criar('div', 'small', aviso));
+    }
+
+    const botoes = criar('div', 'grupo-botoes');
+    const confirmar = criarBotao('btn-mini', 'Confirmar substituição', 'substituir-confirmar');
+    if (!painelCompleto()) {
+      confirmar.disabled = true;
+      confirmar.removeAttribute('data-acao');   // a sala não o reativa
+    }
+    botoes.appendChild(confirmar);
+    botoes.appendChild(criarBotao('btn-mini', 'Voltar', 'substituir-voltar'));
+    painel.appendChild(botoes);
+    return painel;
+  }
+
   function renderizarQuadra() {
     const caixa = $('trackerQuadra');
     caixa.innerHTML = '';
@@ -1592,10 +1964,12 @@ const Fila = (function () {
     caixa.appendChild(criar('h2', '', titulo));
 
     caixa.appendChild(linhaDoTimeEmQuadra(fase.quadra[0], fase, dados));
+    linhasSoNestaPartida(fase, fase.quadra[0]).forEach(texto => caixa.appendChild(criar('div', 'small', texto)));
     caixa.appendChild(criar('div', 'vs', 'vs.'));
     caixa.appendChild(linhaDoTimeEmQuadra(fase.quadra[1], fase, dados));
+    linhasSoNestaPartida(fase, fase.quadra[1]).forEach(texto => caixa.appendChild(criar('div', 'small', texto)));
 
-    const controles = criar('div', 'linha');
+    const controles = criar('div', 'linha controles-quadra');
     if (!modoSalaCompartilhada) {
       const desfazer = criarBotao('btn-mini', 'Desfazer', 'desfazer');
       desfazer.disabled = estado.desfazer.length === 0;
@@ -1615,6 +1989,22 @@ const Fila = (function () {
       controles.appendChild(botaoCancelar);
     }
 
+    // "Substituir jogador" (F-002). Mesmo esquema: desativado vai sem data-acao.
+    const substituicao = situacaoDaSubstituicao();
+    if (painelSubstituicao && (!substituicao || !substituicao.pode || painelSubstituicao.chave !== chaveDaPartidaAtual())) {
+      // outra ação (em outra aba ou aparelho) mudou a partida: o painel fecha sem mudar nada
+      if (substituicao && painelSubstituicao.chave !== chaveDaPartidaAtual()) avisoSubstituicao = { chave: chaveDaPartidaAtual(), texto: TEXTO_PARTIDA_MUDOU };
+      painelSubstituicao = null;
+    }
+    if (substituicao) {
+      const botaoSubstituir = criarBotao('btn-mini', 'Substituir jogador', 'substituir-abrir');
+      if (!substituicao.pode || painelSubstituicao) {
+        botaoSubstituir.disabled = true;
+        botaoSubstituir.removeAttribute('data-acao');
+      }
+      controles.appendChild(botaoSubstituir);
+    }
+
     if (totalDeFases > 1) {
       const anterior = criarBotao('btn-mini', '‹ Rodada anterior', 'rodada-anterior');
       anterior.disabled = estado.faseAtual === 0;
@@ -1627,6 +2017,11 @@ const Fila = (function () {
     }
     caixa.appendChild(controles);
     if (cancelamento && cancelamento.frase) caixa.appendChild(criar('div', 'small', cancelamento.frase));
+    if (substituicao && substituicao.frase) caixa.appendChild(criar('div', 'small', substituicao.frase));
+    if (avisoSubstituicao && avisoSubstituicao.chave === chaveDaPartidaAtual()) caixa.appendChild(criar('div', 'small', avisoSubstituicao.texto));
+    if (painelSubstituicao) caixa.appendChild(criarPainelSubstituicao(fase));
+    const ultimaTroca = Array.isArray(fase.substituicoes) ? fase.substituicoes[fase.substituicoes.length - 1] : null;
+    if (ultimaTroca && !painelSubstituicao) caixa.appendChild(criar('div', 'small', textoDaUltimaTroca(fase, ultimaTroca)));
 
     if (!modoSalaCompartilhada) {
       const linhaCompartilhar = criar('div', 'linha');
@@ -1720,6 +2115,7 @@ const Fila = (function () {
     }
     if (fase.fila.length === 0 && !fase.modelo2) {
       caixa.appendChild(criar('div', 'etiqueta', 'FILA VAZIA'));
+      if (temTimesNaFila()) renderizarReservasDosFixos(caixa, fase);
       return;
     }
 
@@ -1758,6 +2154,7 @@ const Fila = (function () {
         }
       }
     }
+    if (temTimesNaFila()) renderizarReservasDosFixos(caixa, fase);
 
     if(fase.modelo2){
       caixa.appendChild(criar('div','small','Reservas · quem está há mais tempo sem jogar entra primeiro.'));
@@ -1787,6 +2184,25 @@ const Fila = (function () {
     }
   }
 
+  // dupla/trio fixo: quem está ativo e fora da quadra e dos times da fila (ex.: quem saiu numa substituição).
+  // Só aparece quando há alguém. Mesmo formato das reservas do Modelo 2.
+  function renderizarReservasDosFixos(caixa, fase) {
+    const times = dadosDaFase().times;
+    const ocupados = new Set([...fase.quadra, ...fase.fila.map(item => item.id)].flatMap(id => times[id] || []).map(chavePessoa));
+    const reservas = ativos().filter(p => !ocupados.has(chavePessoa(p.n))).sort((a, b) => {
+      const statsA = obterStats(a.n), statsB = obterStats(b.n);
+      return statsB.espera - statsA.espera || statsA.partidas - statsB.partidas || a.n.localeCompare(b.n, 'pt-BR');
+    });
+    if (!reservas.length) return;
+    caixa.appendChild(criar('div', 'small', 'Reservas'));
+    reservas.forEach(p => {
+      const linha = criar('div', 'linha');
+      linha.appendChild(criar('div', 'nome', p.n));
+      linha.appendChild(criar('span', 'etiqueta', (obterStats(p.n).espera || 0) + ' jogo(s) aguardando'));
+      caixa.appendChild(linha);
+    });
+  }
+
   function renderizarHistorico() {
     const caixa = $('trackerHistorico');
     caixa.innerHTML = '';
@@ -1802,7 +2218,7 @@ const Fila = (function () {
       const resultado = jogo.cancelada
         ? textoDoJogoCancelado(jogo)
         : jogo.vencedor + ' VENCEU ' + jogo.perdedor;
-      caixa.appendChild(criar('div', 'texto-linha', prefixo + 'Jogo ' + jogo.numero + ': ' + resultado));
+      caixa.appendChild(criar('div', 'texto-linha', prefixo + 'Jogo ' + jogo.numero + ': ' + resultado + textoDasSubstituicoesDoJogo(jogo)));
     });
   }
 
@@ -1846,6 +2262,8 @@ const Fila = (function () {
   document.addEventListener('change', evento => {
     const opcaoVencedor = evento.target.closest('input[data-acao="vencedor-permanece"]');
     if (opcaoVencedor && estado) { alterarVencedorPermanece(opcaoVencedor.checked); return; }
+    const escolhaSubstituicao = evento.target.closest('[data-acao="substituir-sai"],[data-acao="substituir-entra"],[data-acao="substituir-vale"]');
+    if (escolhaSubstituicao && estado) { escolherNaSubstituicao(escolhaSubstituicao.getAttribute('data-acao'), escolhaSubstituicao.value); return; }
     const seletor = evento.target.closest('select[data-acao="nivel-participante"]');
     if (!seletor || !estado) return;
     alterarNivelParticipante(Number(seletor.getAttribute('data-id')), seletor.value);
@@ -1909,6 +2327,7 @@ const Fila = (function () {
         'reativar-participante': 'participant.reactivate',
         'adicionar-participante': 'participant.add',
         'cancelar-partida': 'match.cancel',
+        'substituir-confirmar': 'player.substitute',
         'alternar-formato-modelo2': (modoSalaCompartilhada ? !!estado.gestao?.mudancaFormatoPendente : !!faseAtual()?.mudancaFormatoPendente) ? 'format.change.cancel' : 'format.change'
       })[action] || 'state.update';
     }
@@ -1927,13 +2346,23 @@ const Fila = (function () {
       case 'adicionar-participante': adicionarParticipante(); break;
       case 'alternar-formato-modelo2': alternarFormatoModelo2(); break;
       case 'cancelar-partida': cancelarPartida(); break;
+      case 'substituir-abrir': abrirPainelSubstituicao(); break;
+      case 'substituir-voltar': fecharPainelSubstituicao(); break;
+      case 'substituir-confirmar': substituirJogador(); break;
     }
   });
 
-  // devolve o sorteio atual (sem o andamento), usado para gerar o link de compartilhamento
-  // devolve o sorteio atual (sem o andamento), usado para gerar o link de compartilhamento
-  function obterSorteio() {
-    return plano ? { plano: plano, linhas: linhasDoSorteio, formulario: formularioDoSorteio } : null;
+  // devolve o sorteio atual (sem o andamento), usado para gerar o link de compartilhamento.
+  // "comDonosNasVagas": o link sem andamento leva os donos nas vagas, não quem ocupa por uma troca "só nesta partida".
+  function obterSorteio(comDonosNasVagas) {
+    if (!plano) return null;
+    let planoExportado = plano;
+    const fase = estado && estado.fases ? faseAtual() : null;
+    if (comDonosNasVagas && fase && fase.vagasTemporarias) {
+      planoExportado = structuredClone(plano);
+      aplicarDonosNasVagas(planoExportado.fases[estado.faseAtual].times, vagasDaFase(fase), new Set((estado.gestao?.ausentes || []).map(chavePessoa)));
+    }
+    return { plano: planoExportado, linhas: linhasDoSorteio, formulario: formularioDoSorteio };
   }
 
   function obterAndamento() {

@@ -349,6 +349,24 @@ function rebuildAfterRosterChange(plan, state, phase, progress, redrawCourt = fa
   }
 }
 
+// F-002: no fim da partida, cada vaga de troca "só nesta partida" volta para o dono
+// (progress.vagasTemporarias = { "idDoTime:posição": dono }); dono ausente não volta.
+// Mesma regra de aplicarDonosNasVagas/devolverVagasAosDonos em public/fila.js e de
+// returnSlotsToOwners em lib/server/session-commands.js: as três precisam continuar iguais.
+function returnSlotsToOwners(phase, progress, state) {
+  const slots = progress.vagasTemporarias && typeof progress.vagasTemporarias === 'object' ? progress.vagasTemporarias : {};
+  const absent = new Set((state.gestao?.ausentes || []).map(playerKey));
+  for (const key of Object.keys(slots)) {
+    const [teamId, position] = key.split(':').map(Number);
+    const owner = slots[key];
+    const team = phase.times?.[teamId];
+    if (!Array.isArray(team) || !(position >= 0 && position < team.length) || typeof owner !== 'string' || absent.has(playerKey(owner))) continue;
+    team[position] = owner;
+  }
+  delete progress.vagasTemporarias;
+  delete progress.substituicoes;
+}
+
 function finishLocalMatch(next, phase, progress, winnerSide) {
   const state = next.state;
   const score = state.placar;
@@ -363,14 +381,20 @@ function finishLocalMatch(next, phase, progress, winnerSide) {
   const number = Number(progress.jogos || 0) + 1;
   progress.jogos = number;
   state.historico ||= [];
-  state.historico.push({
+  const row = {
     matchId: createDeviceId(), phaseIndex: state.faseAtual, titulo: phase.titulo, numero: number,
     vencedor: winner.length ? winner.join(' + ') : 'sem participantes presentes',
     perdedor: loser.length ? loser.join(' + ') : 'sem participantes presentes',
     vencedores: winner, perdedores: loser, teams: [teamA.slice(), teamB.slice()],
     scoreA: score.a, scoreB: score.b, winnerSide
-  });
+  };
+  if (Array.isArray(progress.substituicoes) && progress.substituicoes.length) {
+    row.substituicoes = progress.substituicoes.map(item => ({ entra: item.entra, sai: item.sai }));
+  }
+  state.historico.push(row);
   updateWaitingStats(state, phase, progress);
+  // F-002: antes de qualquer avanço da fila (e dos retornos antecipados abaixo)
+  returnSlotsToOwners(phase, progress, state);
   if (activePlayers(next.plan, state).length < 4) {
     progress.fila = [];
     progress.bloqueada = true;

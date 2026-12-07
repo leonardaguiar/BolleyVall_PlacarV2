@@ -94,8 +94,13 @@
     font-weight:700;font-size:13px;min-height:44px;padding:0 10px;cursor:pointer;
   }
   .btn-mini:disabled{opacity:.4;}
-  /* linha de ações do cartão da quadra (Desfazer / Cancelar partida): separa do bloco dos times, como .actions */
-  #trackerQuadra .vs + .linha + .linha{margin-top:12px;}
+  /* linha de ações do cartão da quadra (Desfazer / Cancelar partida / Substituir jogador): separa do bloco dos times, como .actions */
+  #trackerQuadra .controles-quadra{margin-top:12px;flex-wrap:wrap;}
+  /* painel "Substituir jogador" dentro do cartão da quadra */
+  .painel-substituicao{border:1px solid var(--line);border-radius:10px;padding:8px 12px 12px;margin-top:10px;}
+  .painel-substituicao .field{flex-wrap:wrap;}
+  .painel-substituicao .field select{flex:1;min-width:0;max-width:100%;}
+  .painel-substituicao .grupo-botoes{margin-top:10px;flex-wrap:wrap;}
 
   #result summary{cursor:pointer;font-weight:700;font-size:15px;padding:4px 0 10px;}
   #result:not([open]) summary{padding-bottom:0;}
