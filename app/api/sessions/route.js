@@ -96,7 +96,9 @@ export async function POST(request) {
       );
     }
     const session = await createSession({ plan: input.plan, state: input.state, deviceId });
-    return json({ ...session, shareOrigin: getShareOrigin(request) }, 201);
+    const shareOrigin = getShareOrigin(request);
+    const shortUrl = session.shortCode ? `${shareOrigin}/r/${session.shortCode}` : null;
+    return json({ ...session, shareOrigin, shortUrl }, 201);
   } catch (error) {
     if (error instanceof TypeError || error instanceof RangeError) {
       return json({ error: error.message }, 400);

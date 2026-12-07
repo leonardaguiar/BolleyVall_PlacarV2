@@ -27,6 +27,22 @@ function deviceIdFor(sessionId) {
   return deviceId;
 }
 
+// F-005: aviso quando o servidor não consegue gerar o link curto
+const SHORT_LINK_WARNING = 'Não foi possível gerar o link curto; use o link completo abaixo.';
+
+// Troca a origem de um link salvo (curto ou longo), mantendo caminho e fragmento
+function withOrigin(link, origin) {
+  try {
+    const oldUrl = new URL(link);
+    return `${origin}${oldUrl.pathname}${oldUrl.hash}`;
+  } catch { return link; }
+}
+
+// Link do organizador mostrado e copiado: o curto, se existir; senão, o longo
+function organizerShareUrl(room) {
+  return room?.organizerShortUrl || room?.organizerUrl || '';
+}
+
 function readLocalDraw() {
   try {
     const raw = localStorage.getItem('sorteio-acompanhamento-v1');
@@ -62,12 +78,8 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
           .then(data => {
             if (!data?.shareOrigin) return;
             const refreshed = { ...saved, status: data.status, organizerUrl: `${data.shareOrigin}/s/${saved.id}#${saved.token}` };
-            const refreshedLinks = Object.fromEntries(Object.entries(saved.links || {}).map(([role, link]) => {
-              try {
-                const oldUrl = new URL(link);
-                return [role, `${data.shareOrigin}${oldUrl.pathname}${oldUrl.hash}`];
-              } catch { return [role, link]; }
-            }));
+            if (saved.organizerShortUrl) refreshed.organizerShortUrl = withOrigin(saved.organizerShortUrl, data.shareOrigin);
+            const refreshedLinks = Object.fromEntries(Object.entries(saved.links || {}).map(([role, link]) => [role, withOrigin(link, data.shareOrigin)]));
             setSession(refreshed);
             setLinks(refreshedLinks);
             localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...refreshed, links: refreshedLinks }));
@@ -136,7 +148,7 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
         ? [...(previous.archives || []), previous]
         : archives;
       const shareOrigin = data.shareOrigin || location.origin;
-      const next = { id: data.id, token: data.accessToken, status: data.status, sourcePlanId: snapshot.plan.id, organizerUrl: `${shareOrigin}/s/${data.id}#${data.accessToken}` };
+      const next = { id: data.id, token: data.accessToken, status: data.status, sourcePlanId: snapshot.plan.id, organizerUrl: `${shareOrigin}/s/${data.id}#${data.accessToken}`, organizerShortUrl: data.shortUrl || null, shortLinkFailed: !data.shortUrl };
       setSession(next); setLinks({}); setArchives(nextArchives);
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...next, links: {}, archives: nextArchives }));
       let issued = {};
@@ -147,7 +159,8 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
         });
         const value = await link.json();
         if (!link.ok) throw new Error(value.error || 'A sala foi criada, mas não foi possível emitir todos os links.');
-        issued[role] = value.url;
+        issued[role] = value.shortUrl || value.url;
+        if (!value.shortUrl) next.shortLinkFailed = true;
       }
       saveSession(next, issued, nextArchives);
       location.assign(`/s/${data.id}#${data.accessToken}`);
@@ -159,9 +172,10 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
     setBusy(true); setMessage('');
     try {
       const data = await request(`/api/sessions/${session.id}/access`, { method: 'POST', body: JSON.stringify({ role }) });
-      const nextLinks = { ...links, [role]: data.url };
-      saveSession(session, nextLinks);
-      setMessage(`Link de ${role === 'viewer' ? 'visualização' : 'operação'} renovado.`);
+      const nextLinks = { ...links, [role]: data.shortUrl || data.url };
+      const nextSession = data.shortUrl ? session : { ...session, shortLinkFailed: true };
+      saveSession(nextSession, nextLinks);
+      setMessage(data.shortUrl ? `Link de ${role === 'viewer' ? 'visualização' : 'operação'} renovado.` : SHORT_LINK_WARNING);
     } catch (error) { setMessage(error.message); }
     finally { setBusy(false); }
   }
@@ -206,7 +220,7 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
     return <div className="sync-archives"><strong>Salas encerradas</strong>{archives.map(room => <div className="sync-archive" key={room.id}>
       <small>ID: {room.id}</small>
       {room.links?.viewer && <div className="sync-link-row"><strong>Visualizador</strong><input readOnly value={room.links.viewer} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(room.links.viewer)}>Copiar</button></div>}
-      {room.organizerUrl && <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={room.organizerUrl} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(room.organizerUrl)}>Copiar</button><button type="button" onClick={() => openOrganizer(room.organizerUrl)}>Abrir</button></div>}
+      {room.organizerUrl && <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={organizerShareUrl(room)} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(organizerShareUrl(room))}>Copiar</button><button type="button" onClick={() => openOrganizer(room.organizerUrl)}>Abrir</button></div>}
     </div>)}</div>;
   }
 
@@ -235,6 +249,10 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
     setMessage('Salas encerradas removidas deste navegador. Os registros no banco continuam disponíveis pelos links.');
   }
 
+  // Aviso some quando todos os links ativos já têm versão curta (ex.: depois de renovar)
+  const showShortLinkWarning = !!session?.shortLinkFailed
+    && (!session.organizerShortUrl || ROLES.some(([role]) => links[role] && !links[role].includes('/r/')));
+
   return <>
     {(!roomId || session?.id === roomId) && <button className={['sync-launch', triggerClassName].filter(Boolean).join(' ')} type="button" onClick={() => setOpen(true)}>{roomId ? 'Links da sala' : 'Ativar sincronização'}</button>}
     {open && typeof document !== 'undefined' && createPortal(<div className="sync-overlay" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setOpen(false); }}>
@@ -248,14 +266,15 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
         </> : session.status === 'finished' ? <>
           <p>Competição encerrada. Esta sala permanece disponível somente para visualização.</p>
           {session.links?.viewer && <div className="sync-link-row"><strong>Visualizador</strong><input readOnly value={session.links.viewer} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(session.links.viewer)}>Copiar</button></div>}
-          {session.organizerUrl && <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={session.organizerUrl} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(session.organizerUrl)}>Copiar</button><button type="button" onClick={() => openOrganizer(session.organizerUrl)}>Abrir</button></div>}
+          {session.organizerUrl && <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={organizerShareUrl(session)} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(organizerShareUrl(session))}>Copiar</button><button type="button" onClick={() => openOrganizer(session.organizerUrl)}>Abrir</button></div>}
           <small>ID da sala: {session.id}</small>
           <button className="sync-primary" type="button" disabled={busy || !hasDraw} onClick={activate}>{busy ? 'Criando…' : 'Ativar nova sala'}</button>
           {!hasDraw && <p className="sync-note">Abra um sorteio com andamento neste aparelho para criar outra sala.</p>}
           {archivedLinks()}
         </> : <>
           <p>Sala ativa. Compartilhe os links abaixo; renovar um link invalida o anterior.</p>
-          <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={session.organizerUrl} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(session.organizerUrl)}>Copiar</button><button type="button" onClick={() => openOrganizer(session.organizerUrl)}>Abrir</button></div>
+          {showShortLinkWarning && <p className="sync-note">{SHORT_LINK_WARNING}</p>}
+          <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={organizerShareUrl(session)} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(organizerShareUrl(session))}>Copiar</button><button type="button" onClick={() => openOrganizer(session.organizerUrl)}>Abrir</button></div>
           {ROLES.map(([role, label]) => <div className="sync-access" key={role}>
             <strong>{label}</strong>
             {links[role] ? <><input readOnly value={links[role]} onFocus={event => event.target.select()} /><button type="button" disabled={busy} onClick={() => copy(links[role])}>Copiar</button><button type="button" disabled={busy} onClick={() => revoke(role)}>Revogar</button></> : <span>Acesso revogado ou ainda não emitido.</span>}

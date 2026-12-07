@@ -19,6 +19,12 @@ async function cleanup() {
       `DELETE FROM session_creation_limits
         WHERE window_started_at < NOW() - INTERVAL '10 minutes'`
     );
+    // F-005: contadores de tentativas com links curtos inválidos já vencidos
+    const expiredAttempts = await client.query(
+      `DELETE FROM short_link_attempts
+        WHERE window_started_at < NOW() - INTERVAL '10 minutes'
+          AND (blocked_until IS NULL OR blocked_until < NOW())`
+    );
     const expiredSessions = await client.query(
       `DELETE FROM sessions s
         WHERE GREATEST(
@@ -33,7 +39,7 @@ async function cleanup() {
 
     await client.query('COMMIT');
     console.log(`Salas apagadas por inatividade: ${expiredSessions.rowCount}.`);
-    console.log(`Contadores antigos removidos: ${expiredLimits.rowCount}.`);
+    console.log(`Contadores antigos removidos: ${expiredLimits.rowCount + expiredAttempts.rowCount}.`);
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch (_) {}
     console.error('Falha na limpeza automática:', error.code || 'erro interno');

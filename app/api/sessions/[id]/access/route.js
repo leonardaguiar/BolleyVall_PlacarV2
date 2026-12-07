@@ -45,7 +45,9 @@ export async function POST(request, context) {
     try { input = await request.json(); } catch { return json({ error: 'Corpo JSON inválido.' }, 400); }
     if (!input || Object.keys(input).some(key => key !== 'role')) return json({ error: 'Informe um papel válido.' }, 400);
     const issued = await issueSessionAccess({ id, role: input.role, actorAccessId: access.id });
-    return json({ ...issued, url: `${getShareOrigin(request)}/s/${id}#${issued.accessToken}` }, 201);
+    const shareOrigin = getShareOrigin(request);
+    const shortUrl = issued.shortCode ? `${shareOrigin}/r/${issued.shortCode}` : null;
+    return json({ ...issued, url: `${shareOrigin}/s/${id}#${issued.accessToken}`, shortUrl }, 201);
   } catch (error) {
     if (error instanceof TypeError) return json({ error: error.message }, 400);
     if (error instanceof SessionNotFoundError) return json({ error: error.message }, 404);
