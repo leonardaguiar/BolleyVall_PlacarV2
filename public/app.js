@@ -242,7 +242,10 @@
   document.getElementById('swapSidesBtn').addEventListener('click', e=>{
     e.stopPropagation();
     const match = readActiveMatch();
-    if(match && window.Fila?.trocarLados()){
+    if(match){
+      // F-006: com partida do sorteio, a troca tem de ficar gravada na quadra; se não der para gravar,
+      // não troca nada (trocar só na tela inverteria o vencedor ao encerrar)
+      if(!window.Fila?.trocarLados()) return;
       const swappedMatch = readActiveMatch();
       activeMatchKey = swappedMatch?.chave || activeMatchKey;
       if(swappedMatch){

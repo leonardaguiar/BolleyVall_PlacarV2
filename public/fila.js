@@ -2538,6 +2538,9 @@ const Fila = (function () {
   }
 
   function trocarLados() {
+    // F-006: relê o sorteio salvo antes de trocar. Numa aba recém-aberta do placar o Fila ainda não
+    // carregou nada, e a troca ficava só na tela (o vencedor saía invertido ao encerrar).
+    if (!modoSalaCompartilhada) carregar();
     if (!estado || !plano) return false;
     const fase = faseAtual();
     if (!Array.isArray(fase?.quadra) || fase.quadra.length !== 2) return false;
