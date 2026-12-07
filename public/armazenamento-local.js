@@ -11,7 +11,53 @@ const ArmazenamentoLocal = (() => {
   const ouvintes = new Set();
 
   function localGet(key) { try { return localStorage.getItem(key); } catch (_) { return null; } }
-  function localSet(key, value) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch (_) {} }
+  function localSet(key, value) {
+    try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); return true; } catch (_) { return false; }
+  }
+
+  // F-008: a gravação no IndexedDB termina alguns milissegundos depois de a tela mudar. Se a página sai
+  // antes (navegação, recarga, aba fechada), o IndexedDB fica com o valor antigo, mas o localStorage já
+  // tem o novo (é gravado na hora). Por isso cada campo com gravação em andamento fica marcado; ao abrir,
+  // os campos marcados vêm do localStorage. A marca leva um código: só quem a criou pode retirá-la.
+  const CHAVE_GRAVANDO = 'bolleyvall-local-gravando';
+  function lerMarcas() {
+    try { return JSON.parse(localStorage.getItem(CHAVE_GRAVANDO) || '{}') || {}; } catch (_) { return {}; }
+  }
+  function gravarMarcas(marcas) {
+    try {
+      if (Object.keys(marcas).length) localStorage.setItem(CHAVE_GRAVANDO, JSON.stringify(marcas));
+      else localStorage.removeItem(CHAVE_GRAVANDO);
+    } catch (_) {}
+  }
+  // grava o valor no localStorage e marca o campo; devolve o código da marca (null se não gravou)
+  function guardarNoLocal(key, campo, valor) {
+    const marcas = lerMarcas();
+    if (!localSet(key, valor)) {
+      // o localStorage recusou o valor (ex.: cheio): ficou velho e não serve para recuperar este campo
+      delete marcas[campo]; gravarMarcas(marcas);
+      return null;
+    }
+    const codigo = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    marcas[campo] = codigo; gravarMarcas(marcas);
+    return codigo;
+  }
+  function retirarMarca(campo, codigo) {
+    if (!codigo) return;
+    const marcas = lerMarcas();
+    if (marcas[campo] !== codigo) return;   // uma gravação mais nova do mesmo campo ainda está em andamento
+    delete marcas[campo]; gravarMarcas(marcas);
+  }
+  // ao abrir: os campos com gravação interrompida voltam com o valor do localStorage
+  function recuperarGravacoesInterrompidas() {
+    const marcas = lerMarcas(), recuperadas = [];
+    Object.keys(CAMPOS).forEach(key => {
+      const campo = CAMPOS[key];
+      if (!marcas[campo]) return;
+      dado[campo] = localGet(key);
+      recuperadas.push({ campo, codigo: marcas[campo] });
+    });
+    return recuperadas;
+  }
   function notificar(event) { ouvintes.forEach(fn => { try { fn(event); } catch (_) {} }); }
   function receber(event) {
     const campo = CAMPOS[event && event.key];
@@ -82,12 +128,19 @@ const ArmazenamentoLocal = (() => {
       banco = await abrir();
       const salvo = await ler();
       dado = salvo && salvo.schemaVersion === 2 ? { ...vazio, ...salvo, id: ID, schemaVersion: 2 } : lerLegado();
+      const recuperadas = recuperarGravacoesInterrompidas();
       if (!salvo || salvo.schemaVersion !== 2) await gravarCompleto(dado);
+      // grava só os campos recuperados: regravar o registro inteiro desfaria o que outra aba gravou nos demais
+      for (const marca of recuperadas) {
+        await gravarCampo(marca.campo, dado[marca.campo]);
+        retirarMarca(marca.campo, marca.codigo);
+      }
       while (pendentes.length) {
         const lote = pendentes.splice(0);
         for (const op of lote) {
           await gravarCampo(op.campo, op.valor);
           dado[op.campo] = op.valor;
+          retirarMarca(op.campo, op.codigo);
           publicar({ key: op.key, newValue: op.valor, oldValue: null });
         }
       }
@@ -108,17 +161,17 @@ const ArmazenamentoLocal = (() => {
     const campo = CAMPOS[key], text = String(value);
     if (!campo) { localSet(key, text); return Promise.resolve(); }
     const oldValue = getItem(key); dado[campo] = text;
-    localSet(key, text);
-    if (!prontoEstado) {
-      pendentes.push({ key, campo, valor: text }); localSet(key, text); return ready;
-    }
-    if (!banco) {
+    if (prontoEstado && !banco) {   // sem IndexedDB: o localStorage é o armazenamento
       localSet(key, text);
       if (canal) publicar({ key, newValue: text, oldValue });
       return Promise.resolve();
     }
+    const codigo = guardarNoLocal(key, campo, text);
+    if (!prontoEstado) {
+      pendentes.push({ key, campo, valor: text, codigo }); return ready;
+    }
     fila = fila.then(() => gravarCampo(campo, text))
-      .then(() => publicar({ key, newValue: text, oldValue }))
+      .then(() => { retirarMarca(campo, codigo); publicar({ key, newValue: text, oldValue }); })
       .catch(() => { fallback(); localSet(key, text); });
     return fila;
   }
@@ -126,17 +179,17 @@ const ArmazenamentoLocal = (() => {
     const campo = CAMPOS[key];
     if (!campo) { localSet(key, null); return Promise.resolve(); }
     const oldValue = getItem(key); dado[campo] = null;
-    localSet(key, null);
-    if (!prontoEstado) {
-      pendentes.push({ key, campo, valor: null }); localSet(key, null); return ready;
-    }
-    if (!banco) {
+    if (prontoEstado && !banco) {   // sem IndexedDB: o localStorage é o armazenamento
       localSet(key, null);
       if (canal) publicar({ key, newValue: null, oldValue });
       return Promise.resolve();
     }
+    const codigo = guardarNoLocal(key, campo, null);
+    if (!prontoEstado) {
+      pendentes.push({ key, campo, valor: null, codigo }); return ready;
+    }
     fila = fila.then(() => gravarCampo(campo, null))
-      .then(() => publicar({ key, newValue: null, oldValue }))
+      .then(() => { retirarMarca(campo, codigo); publicar({ key, newValue: null, oldValue }); })
       .catch(() => fallback());
     return fila;
   }
