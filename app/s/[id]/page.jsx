@@ -367,6 +367,26 @@ function returnSlotsToOwners(phase, progress, state) {
   delete progress.substituicoes;
 }
 
+// F-003: modo, rodadas e formato da partida (mesma regra de recordDetails no servidor e
+// de dadosDoRegistro em public/fila.js).
+function recordDetails(plan, phaseIndex) {
+  return {
+    phaseIndex,
+    modo: plan.configuracao?.tipo ?? null,
+    comRodadas: plan.fases.length > 1 || plan.configuracao?.tipo === 'dupla-rodadas',
+    formato: plan.tamanho ?? null
+  };
+}
+
+// F-003: na correção, a linha refeita guarda a hora e a duração da linha original.
+function markCorrected(row, original) {
+  row.corrigido = true;
+  for (const key of ['encerradoEm', 'duracao']) {
+    if (Object.prototype.hasOwnProperty.call(original, key)) row[key] = original[key];
+    else delete row[key];
+  }
+}
+
 function finishLocalMatch(next, phase, progress, winnerSide) {
   const state = next.state;
   const score = state.placar;
@@ -386,7 +406,12 @@ function finishLocalMatch(next, phase, progress, winnerSide) {
     vencedor: winner.length ? winner.join(' + ') : 'sem participantes presentes',
     perdedor: loser.length ? loser.join(' + ') : 'sem participantes presentes',
     vencedores: winner, perdedores: loser, teams: [teamA.slice(), teamB.slice()],
-    scoreA: score.a, scoreB: score.b, winnerSide
+    scoreA: score.a, scoreB: score.b, winnerSide,
+    // F-003: registro completo, antes de qualquer troca de formato (abaixo). Mesmos campos em
+    // registrarVitoria/cancelarPartida (public/fila.js) e em finishMatch (lib/server/session-commands.js).
+    encerradoEm: new Date().toISOString(),
+    duracao: elapsedSeconds(score || {}),
+    ...recordDetails(next.plan, state.faseAtual)
   };
   if (Array.isArray(progress.substituicoes) && progress.substituicoes.length) {
     row.substituicoes = progress.substituicoes.map(item => ({ entra: item.entra, sai: item.sai }));
@@ -547,6 +572,7 @@ function projectLocalCommand(session, type, data) {
     const phase = corrected.plan.fases[corrected.state.faseAtual];
     const progress = corrected.state.fases[corrected.state.faseAtual];
     if (!phase || !progress || !finishLocalMatch(corrected, phase, progress, lastMatch.winnerSide === 1 ? 2 : 1)) return null;
+    markCorrected(corrected.state.historico.at(-1), lastMatch);
     return corrected;
   }
   const next = structuredClone(session);

@@ -1246,6 +1246,10 @@
         ? `${cancelledSide(match.teams?.[0])} x ${cancelledSide(match.teams?.[1])} · CANCELADA`
         : `${match.vencedor || 'Vencedor'} VENCEU ${match.perdedor || 'adversário'}`) + substitutionNote(match)
     );
+    // F-003: "Placar dos jogos", últimas 5 partidas, a mais recente primeiro (mesmo texto do cartão do Sortear)
+    const withPhaseTitle = (session.plan?.fases?.length || 0) > 1;
+    const scoreRows = [...(session.state?.historico || [])].slice(-5).reverse()
+      .map(match => Fila.textoDoPlacarDoJogo(match, withPhaseTitle));
     const counts = new Map();
     for (const match of session.state?.historico || []) {
       if (match.cancelada) continue;   // partida cancelada não conta no ranking
@@ -1265,6 +1269,7 @@
     mostrarVencedorPermaneceCompartilhado(session, phase);
     preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue, 'Sem times aguardando.');
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
+    preencherResumoCompartilhado('sharedScores', 'sharedScoresEmpty', scoreRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');
     const time = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(Date.now());
     $('sharedStatus').textContent = `Conectado · Atualizado ${time} · Revisão ${session.revision}`;

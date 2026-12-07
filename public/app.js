@@ -312,7 +312,9 @@
         faseAtual: partida.faseAtual,
         jogos: partida.jogos,
         quadra: partida.quadra,
-        idVencedor: partida.quadra[state.a > state.b ? 0 : 1]
+        idVencedor: partida.quadra[state.a > state.b ? 0 : 1],
+        // F-003: o placar vai no pedido, porque a tela zera os pontos logo depois (resetScore)
+        placar: { a: state.a, b: state.b, segundos: state.seconds, encerradoEm: new Date().toISOString() }
       };
       try{
         ArmazenamentoLocal.setItem(END_MATCH_REQUEST_KEY, JSON.stringify(pedido));

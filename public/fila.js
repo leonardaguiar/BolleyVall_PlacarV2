@@ -1387,11 +1387,49 @@ const Fila = (function () {
   }
 
   // ---------- ações do usuário ----------
-  function registrarVitoria(idVencedor) {
+  // F-003: modo, rodadas e formato da partida, lidos antes de qualquer troca de formato.
+  // Mesma regra de recordDetails em app/s/[id]/page.jsx e em lib/server/session-commands.js.
+  function dadosDoRegistro() {
+    const tipo = plano.configuracao?.tipo ?? null;
+    return {
+      phaseIndex: estado.faseAtual,
+      modo: tipo,
+      comRodadas: plano.fases.length > 1 || tipo === 'dupla-rodadas',
+      formato: plano.tamanho ?? null
+    };
+  }
+
+  const ehPontuacao = valor => Number.isInteger(valor) && valor >= 0;
+
+  // F-003: placar, hora e duração da partida encerrada. scoreA/scoreB são os pontos de quadra[0]/quadra[1];
+  // só ficam gravados se o vencedor tiver mais pontos (senão, "placar não registrado" = null).
+  // Mesmos campos de finishLocalMatch (app/s/[id]/page.jsx) e de finishMatch (lib/server/session-commands.js).
+  function placarDoRegistro(fase, idVencedor, placar) {
+    const ladoVencedor = idVencedor === fase.quadra[0] ? 1 : 2;
+    const a = Number(placar?.a), b = Number(placar?.b);
+    const pontosValidos = ehPontuacao(a) && ehPontuacao(b);
+    const vencedorNaFrente = pontosValidos && (ladoVencedor === 1 ? a > b : b > a);
+    const segundos = Number(placar?.segundos);
+    const encerradoEm = typeof placar?.encerradoEm === 'string' && Number.isFinite(Date.parse(placar.encerradoEm))
+      ? placar.encerradoEm
+      : new Date().toISOString();
+    return {
+      scoreA: vencedorNaFrente ? a : null,
+      scoreB: vencedorNaFrente ? b : null,
+      winnerSide: ladoVencedor,
+      encerradoEm: encerradoEm,
+      duracao: ehPontuacao(segundos) ? segundos : 0
+    };
+  }
+
+  // placarInformado (F-003): o placar enviado pela tela do placar no pedido de encerramento;
+  // sem ele (botão "Venceu" ou pedido antigo), vale o placar da partida atual.
+  function registrarVitoria(idVencedor, placarInformado) {
     guardarParaDesfazer();
     const fase = faseAtual();
     const dados = dadosDaFase();
     const idPerdedor = (idVencedor === fase.quadra[0]) ? fase.quadra[1] : fase.quadra[0];
+    const registro = { ...placarDoRegistro(fase, idVencedor, placarInformado || placarDaPartidaAtual()), ...dadosDoRegistro() };
     const ausentesNaPartida=new Set(estado.gestao.ausentes.map(chavePessoa));
     const vencedoresPresentes=(dados.times[idVencedor]||[]).filter(nome=>!ausentesNaPartida.has(chavePessoa(nome)));
     const perdedoresPresentes=(dados.times[idPerdedor]||[]).filter(nome=>!ausentesNaPartida.has(chavePessoa(nome)));
@@ -1404,11 +1442,17 @@ const Fila = (function () {
       vencedor: textoTime(vencedoresPresentes),        // ausentes mantidos como referência visual não contam no histórico
       perdedor: textoTime(perdedoresPresentes),
       vencedores: vencedoresPresentes,                 // usados pelo ranking (formação que terminou a partida)
-      perdedores: perdedoresPresentes
+      perdedores: perdedoresPresentes,
+      ...registro
     };
     const substituicoes = substituicoesParaOHistorico(fase);
     if (substituicoes.length) linha.substituicoes = substituicoes;
     estado.historico.push(linha);
+    // F-003: na sala, a partida seguinte começa com o placar e o cronômetro zerados (como no cancelamento).
+    // No aparelho, o placar zera sozinho: a chave da partida muda porque o número do jogo subiu.
+    if (modoSalaCompartilhada) {
+      estado.placar = { ...(estado.placar || {}), a: 0, b: 0, seconds: 0, running: false, startedAt: null };
+    }
 
     atualizarEspera(fase);
     estado.gestao.novosAposJogo=[];
@@ -1459,7 +1503,7 @@ const Fila = (function () {
   function placarDaPartidaAtual() {
     if (modoSalaCompartilhada) {
       const placar = estado.placar || {};
-      return { a: Number(placar.a) || 0, b: Number(placar.b) || 0 };
+      return { a: Number(placar.a) || 0, b: Number(placar.b) || 0, segundos: segundosDoPlacarDaSala(placar) };
     }
     try {
       // localStorage primeiro: é gravado na hora pela outra aba, mesmo com a confirmação aberta
@@ -1467,11 +1511,18 @@ const Fila = (function () {
       try { bruto = localStorage.getItem(CHAVE_PLACAR); } catch (erro) {}
       if (bruto === null) bruto = ArmazenamentoLocal.getItem(CHAVE_PLACAR);
       const salvo = JSON.parse(bruto || 'null');
-      if (!salvo || salvo.matchKey !== chaveDaPartidaAtual()) return { a: 0, b: 0 };
-      return { a: Number(salvo.a) || 0, b: Number(salvo.b) || 0 };
+      if (!salvo || salvo.matchKey !== chaveDaPartidaAtual()) return { a: 0, b: 0, segundos: 0 };
+      return { a: Number(salvo.a) || 0, b: Number(salvo.b) || 0, segundos: Number(salvo.seconds) || 0 };
     } catch (erro) {
-      return { a: 0, b: 0 };
+      return { a: 0, b: 0, segundos: 0 };
     }
+  }
+
+  // cronômetro da sala (mesma conta de elapsedSeconds em app/s/[id]/page.jsx)
+  function segundosDoPlacarDaSala(placar) {
+    const base = Number.isInteger(placar.seconds) && placar.seconds >= 0 ? placar.seconds : 0;
+    const inicio = placar.running && placar.startedAt ? Date.parse(placar.startedAt) : NaN;
+    return Number.isFinite(inicio) ? base + Math.max(0, Math.floor((Date.now() - inicio) / 1000)) : base;
   }
 
   // tamanho do formato que o Modelo 2 vai adotar na próxima partida (null sem troca pendente)
@@ -1621,9 +1672,11 @@ const Fila = (function () {
       numero: fase.jogos,
       cancelada: true,
       teams: [presentes(cancelados[0]), presentes(cancelados[1])],
-      vencedor: '', perdedor: '', vencedores: [], perdedores: []
+      vencedor: '', perdedor: '', vencedores: [], perdedores: [],
+      // F-003: hora do cancelamento, modo, formato e fase (sem placar e sem duração)
+      encerradoEm: new Date().toISOString(),
+      ...dadosDoRegistro()
     };
-    if (modoSalaCompartilhada) linha.phaseIndex = estado.faseAtual;
     const substituicoes = substituicoesParaOHistorico(fase);
     if (substituicoes.length) linha.substituicoes = substituicoes;
     estado.historico.push(linha);
@@ -1680,7 +1733,7 @@ const Fila = (function () {
       console.warn('Pedido de encerramento não corresponde à partida atual:', pedido, { planoId: plano.id, faseAtual: estado.faseAtual, jogos: fase.jogos, quadra: fase.quadra });
       return false;
     }
-    registrarVitoria(pedido.idVencedor);
+    registrarVitoria(pedido.idVencedor, pedido.placar && typeof pedido.placar === 'object' ? pedido.placar : null);
     try {
       if (JSON.parse(ArmazenamentoLocal.getItem(CHAVE_PEDIDO_PLACAR) || 'null')?.id === pedido.id) {
         ArmazenamentoLocal.removeItem(CHAVE_PEDIDO_PLACAR);
@@ -1838,6 +1891,7 @@ const Fila = (function () {
     renderizarFila();
     renderizarParticipantes();
     renderizarHistorico();
+    renderizarPlacarDosJogos();
     renderizarRanking();
   }
 
@@ -2231,6 +2285,70 @@ const Fila = (function () {
     return lados[0] + ' x ' + lados[1] + ' · CANCELADA';
   }
 
+  // ---------- F-003: seção "Placar dos jogos" ----------
+  // Linha da seção (usada também no resumo do visualizador, em public/sortear.js):
+  //   "Jogo 3: A 21 x 18 B · 12 min · 14:35"           (placar normal, vencedor primeiro)
+  //   "Jogo 3: A venceu B · placar não registrado · …"  (sem placar)
+  //   "Jogo 6: A venceu B · placar marcado 18 x 21 · resultado corrigido · …"
+  //   "Jogo 5: A x B · CANCELADA · 14:50"
+  function textoDoPlacarDoJogo(jogo, comTitulo) {
+    const partes = [];
+    if (jogo.cancelada) {
+      partes.push(textoDoJogoCancelado(jogo));
+    } else {
+      partes.push(resultadoComPlacar(jogo));
+      const duracao = textoDaDuracao(jogo.duracao);
+      if (duracao) partes.push(duracao);
+    }
+    const hora = textoDaHora(jogo.encerradoEm);
+    if (hora) partes.push(hora);
+    const prefixo = comTitulo ? jogo.titulo + ' · ' : '';
+    return prefixo + 'Jogo ' + jogo.numero + ': ' + partes.join(' · ');
+  }
+
+  function resultadoComPlacar(jogo) {
+    const ladoValido = jogo.winnerSide === 1 || jogo.winnerSide === 2;
+    const temPontos = ladoValido && ehPontuacao(jogo.scoreA) && ehPontuacao(jogo.scoreB);
+    if (!temPontos) return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar não registrado';
+    const pontosVencedor = jogo.winnerSide === 2 ? jogo.scoreB : jogo.scoreA;
+    const pontosPerdedor = jogo.winnerSide === 2 ? jogo.scoreA : jogo.scoreB;
+    // pontos contrários ao vencedor só acontecem na correção (inclusive em salas anteriores à marca "corrigido")
+    if (jogo.corrigido === true || pontosVencedor < pontosPerdedor) {
+      return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar marcado ' + pontosVencedor + ' x ' + pontosPerdedor + ' · resultado corrigido';
+    }
+    if (pontosVencedor === pontosPerdedor) return jogo.vencedor + ' venceu ' + jogo.perdedor + ' · placar não registrado';
+    return jogo.vencedor + ' ' + pontosVencedor + ' x ' + pontosPerdedor + ' ' + jogo.perdedor;
+  }
+
+  // minutos inteiros arredondados para baixo; de 1 a 59 segundos conta "1 min"; 0 não aparece
+  function textoDaDuracao(segundos) {
+    if (!ehPontuacao(segundos) || segundos === 0) return '';
+    return Math.max(1, Math.floor(segundos / 60)) + ' min';
+  }
+
+  function textoDaHora(encerradoEm) {
+    const data = typeof encerradoEm === 'string' ? new Date(encerradoEm) : null;
+    if (!data || !Number.isFinite(data.getTime())) return '';
+    return data.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  // O <details> começa fechado pelo HTML; aqui só o conteúdo muda, para ele manter aberto/fechado.
+  function renderizarPlacarDosJogos() {
+    const titulo = $('trackerPlacarTitulo');
+    const lista = $('trackerPlacarLista');
+    if (!titulo || !lista) return;
+    titulo.textContent = 'Placar dos jogos (' + estado.historico.length + ')';
+    lista.innerHTML = '';
+    if (estado.historico.length === 0) {
+      lista.appendChild(criar('div', 'etiqueta', 'NENHUM PLACAR REGISTRADO AINDA'));
+      return;
+    }
+    const comTitulo = plano.fases.length > 1;
+    estado.historico.forEach(jogo => {
+      lista.appendChild(criar('div', 'texto-linha', textoDoPlacarDoJogo(jogo, comTitulo)));
+    });
+  }
+
   // seletor de nível (1 a 3) de cada pessoa; visível só no cartão do organizador
   function criarSeletorNivel(indice,nivelAtual){
     const seletor=document.createElement('select');
@@ -2460,7 +2578,8 @@ const Fila = (function () {
     obterSnapshotCompartilhado: obterSnapshotCompartilhado,
     quantidadeDeJogos: quantidadeDeJogos,
     trocarLados: trocarLados,
-    processarPedidoPendente: processarPedidoPendente
+    processarPedidoPendente: processarPedidoPendente,
+    textoDoPlacarDoJogo: textoDoPlacarDoJogo
   };
 
 })();

@@ -184,8 +184,25 @@ const Compartilhar = (function () {
       && jogo.teams.every(time => Array.isArray(time) && time.every(nome => typeof nome === 'string'));
   }
 
+  // F-003: campos do registro da partida, todos opcionais (links antigos não têm); se vierem, no formato certo
+  function camposDoRegistroValidos(jogo) {
+    const ausente = valor => valor === undefined;
+    const ehPontos = valor => valor === null || ehInteiroEntre(valor, 0, 100000);
+    return (ausente(jogo.scoreA) || ehPontos(jogo.scoreA))
+      && (ausente(jogo.scoreB) || ehPontos(jogo.scoreB))
+      && (ausente(jogo.winnerSide) || jogo.winnerSide === 1 || jogo.winnerSide === 2)
+      && (ausente(jogo.encerradoEm) || (typeof jogo.encerradoEm === 'string' && Number.isFinite(Date.parse(jogo.encerradoEm))))
+      && (ausente(jogo.duracao) || ehInteiroEntre(jogo.duracao, 0, 86400))
+      && (ausente(jogo.modo) || jogo.modo === null || typeof jogo.modo === 'string')
+      && (ausente(jogo.comRodadas) || typeof jogo.comRodadas === 'boolean')
+      && (ausente(jogo.corrigido) || typeof jogo.corrigido === 'boolean')
+      && (ausente(jogo.formato) || jogo.formato === null || jogo.formato === 2 || jogo.formato === 3)
+      && (ausente(jogo.phaseIndex) || ehInteiroEntre(jogo.phaseIndex, 0, 100000))
+      && (ausente(jogo.matchId) || typeof jogo.matchId === 'string');
+  }
+
   function ehJogoDoHistoricoValido(jogo) {
-    if (!jogo || !ehListaDeSubstituicoes(jogo.substituicoes)) return false;
+    if (!jogo || !ehListaDeSubstituicoes(jogo.substituicoes) || !camposDoRegistroValidos(jogo)) return false;
     if (jogo.cancelada === true) return ehJogoCanceladoValido(jogo);
     return !!jogo
       && typeof jogo.titulo === 'string'
