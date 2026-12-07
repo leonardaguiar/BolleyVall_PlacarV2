@@ -2562,11 +2562,9 @@ const Fila = (function () {
       }
       return;
     }
-    if (evento.key !== CHAVE_PEDIDO_PLACAR || !evento.newValue) return;
-    try {
-      const pedido = JSON.parse(evento.newValue);
-      if (carregar()) processarPedidoDeEncerramento(pedido);
-    } catch (erro) {}
+    // F-007: o pedido de encerramento (CHAVE_PEDIDO_PLACAR) não é processado aqui. Quem encerra é a própria
+    // tela do placar (processarPedidoPendente em public/app.js). Se outra aba também processasse, a próxima
+    // partida seria sorteada duas vezes com a mesma chave (no Modelo 2 com formações diferentes).
   });
 
   return {
