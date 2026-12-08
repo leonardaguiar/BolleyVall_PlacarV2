@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<!--
+  Página do placar para os testes: os mesmos id e classes que public/app.js usa em app/page.jsx.
+  O teste tests/regras/pagina-do-placar.test.mjs confere que todo id usado pelo app.js existe aqui e no page.jsx.
+  As cores ficam numa regra :root (como em app/globals.css) e também no estilo do <html>,
+  para o getComputedStyle do jsdom conseguir ler as variáveis.
+-->
+<html lang="pt-BR" style="--team-a:#2F6FED;--team-a-dim:#1E4CA8;--team-b:#E5484D;--team-b-dim:#A32A2E">
+<head>
+<meta charset="UTF-8">
+<title>BolleyVall Placar (teste)</title>
+<style>
+  :root{--team-a:#2F6FED;--team-a-dim:#1E4CA8;--team-b:#E5484D;--team-b-dim:#A32A2E;}
+</style>
+</head>
+<body>
+<div id="stage">
+  <header>
+    <div class="name-block a">
+      <div class="team-name a" id="nameA" contenteditable="false">Time 1</div>
+      <div><button class="dots-btn" id="dotsA" type="button">⋮</button><div class="swatches" id="swatchesA"></div></div>
+    </div>
+    <div class="mid-col">
+      <div class="timer" id="timer">00:00</div>
+      <a class="draw-btn" href="/sortear.html">Sortear time</a>
+    </div>
+    <div class="name-block b">
+      <div class="team-name b" id="nameB" contenteditable="false">Time 2</div>
+      <div><div class="swatches" id="swatchesB"></div><button class="dots-btn" id="dotsB" type="button">⋮</button></div>
+    </div>
+  </header>
+  <main>
+    <div class="panel a" id="panelA">
+      <div class="stepper">
+        <button class="up" data-key="a" data-delta="1" type="button">▲</button>
+        <button class="down" data-key="a" data-delta="-1" type="button">▼</button>
+      </div>
+      <div class="score" id="scoreA">0</div>
+      <div class="hint">toque no campo para somar 1</div>
+    </div>
+    <div class="divider"></div>
+    <button class="reset-btn" id="resetBtn" type="button">Encerrar partida</button>
+    <button class="swap-sides-btn" id="swapSidesBtn" type="button">⇄</button>
+    <button class="install-btn hidden" id="installBtn" type="button">⬇</button>
+    <span class="version-tag" id="versionTag">V2.0</span>
+    <div class="panel b" id="panelB">
+      <div class="stepper">
+        <button class="up" data-key="b" data-delta="1" type="button">▲</button>
+        <button class="down" data-key="b" data-delta="-1" type="button">▼</button>
+      </div>
+      <div class="score" id="scoreB">0</div>
+      <div class="hint">toque no campo para somar 1</div>
+    </div>
+  </main>
+  <div class="modal-overlay" id="modalOverlay">
+    <div class="modal">
+      <p id="resetMessage">Deseja encerrar a partida?</p>
+      <div class="modal-actions">
+        <button id="cancelReset" type="button">Cancelar</button>
+        <button class="confirm" id="confirmReset" type="button">Encerrar</button>
+      </div>
+    </div>
+  </div>
+  <div class="modal-overlay" id="easterOverlay">
+    <div class="modal">
+      <div id="easterCredits">
+        <div class="modal-actions">
+          <button id="easterClose" type="button">Fechar</button>
+          <button class="confirm" id="easterPlay" type="button">Jogar</button>
+        </div>
+      </div>
+      <div id="easterGame" style="display:none">
+        <canvas id="ballCanvas" width="300" height="300"></canvas>
+        <p id="gameScore">Pontos: 0</p>
+        <div class="modal-actions">
+          <button id="easterGameClose" type="button">Fechar</button>
+          <button class="confirm" id="gameReplay" style="display:none" type="button">Jogar novamente</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="modal-overlay" id="installOverlay">
+    <div class="modal">
+      <p id="installText">Instale este app na tela inicial.</p>
+      <div class="modal-actions">
+        <button id="installCancel" type="button">Fechar</button>
+        <button class="confirm" id="installConfirm" type="button">Instalar</button>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

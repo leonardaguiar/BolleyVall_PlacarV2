@@ -11,12 +11,17 @@
     "build:deploy": "npm run db:migrate && npm run build -- --webpack",
     "start": "next start --hostname 0.0.0.0",
     "db:migrate": "node scripts/migrate-db.mjs",
-    "db:cleanup": "node scripts/cleanup-sessions.mjs"
+    "db:cleanup": "node scripts/cleanup-sessions.mjs",
+    "test": "node tests/rodar.mjs",
+    "test:longa": "node tests/rodar.mjs --longa"
   },
   "dependencies": {
     "next": "16.4.5",
     "pg": "^8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "jsdom": "^31.0.1"
   }
 }
