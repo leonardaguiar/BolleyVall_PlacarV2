@@ -31,14 +31,6 @@ export const FALHAS_CONHECIDAS = [
       f.rotativo && f.rotativo.modo === 'completo' && f.times.length !== f.rotativo.totalCombinacoes)
   },
   {
-    id: 'vaga-devolvida-a-quem-ja-esta-no-time',
-    origem: 'F-013',
-    frase: 'Falha conhecida (nova, F-013): troca "só nesta partida" seguida de outra troca ou de uma ausência coberta pela '
-      + 'própria pessoa que saiu (troca em cadeia): no fim da partida a vaga volta para quem já ocupa outro lugar, e a mesma '
-      + 'pessoa fica duas vezes no mesmo time (ex.: "Fabi + Fabi") ou nos dois lados da partida.',
-    reconhece: (v, { antes }) => [17, 18, 19].includes(v.regra) && donoJaOcupaOutroLugar(antes)
-  },
-  {
     id: 'trio-rotativo-plano-refeito-durante-troca',
     origem: 'F-013',
     frase: 'Falha conhecida (nova, F-013): no trio rotativo Modelo 1, se o plano é refeito (ausência ou pessoa nova) '
@@ -78,17 +70,6 @@ export const FALHAS_CONHECIDAS = [
       && ['dupla-fixa', 'trio-fixo'].includes(antes.plano.configuracao?.tipo)
   }
 ];
-
-// antes do passo, alguma vaga "só nesta partida" tem como dono alguém que já ocupa outro lugar (no mesmo time ou em outro)
-function donoJaOcupaOutroLugar(salvo) {
-  const q = consultar(salvo), vagas = q.fase.vagasTemporarias || {};
-  const ids = [...q.quadra, ...q.idsDaFila()];
-  return Object.keys(vagas).some(chave => {
-    const [idDaVaga, posicaoDaVaga] = chave.split(':').map(Number);
-    const dono = chavePessoa(vagas[chave]);
-    return ids.some(id => (q.times[id] || []).some((nome, i) => chavePessoa(nome) === dono && !(id === idDaVaga && i === posicaoDaVaga)));
-  });
-}
 
 function modelo2MistoSemGente(salvo) {
   const q = consultar(salvo);

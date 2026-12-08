@@ -945,8 +945,11 @@ const Fila = (function () {
     if(!ausentesEmQuadra.length) return {substitutos:[],semReserva:[],refez:false};
 
     const noJogo=new Set(fase.quadra.flatMap(id=>dados.times[id]||[]).map(chavePessoa));
+    // F-014: quem tem vaga guardada na partida (volta no fim) fica por último na escolha
+    const vagas=vagasDaFase(fase), donos=new Set(Object.values(vagas).map(chavePessoa));
     const reservas=ativos().filter(p=>!noJogo.has(chavePessoa(p.n)))
-      .sort((a,b)=>obterStats(b.n).espera-obterStats(a.n).espera
+      .sort((a,b)=>donos.has(chavePessoa(a.n))-donos.has(chavePessoa(b.n))
+        ||obterStats(b.n).espera-obterStats(a.n).espera
         ||obterStats(a.n).partidas-obterStats(b.n).partidas
         ||Math.random()-.5);
     const tamanho=(dados.times[fase.quadra[0]]||[]).length;
@@ -967,7 +970,38 @@ const Fila = (function () {
       });
       dados.times[id]=time;
     });
-    return {substitutos:substituidos,semReserva:semReserva,refez:false};
+    const definitivas=vagasCobertasPorDonos(fase,dados,vagas,substituidos);
+    return {substitutos:substituidos,semReserva:semReserva,refez:false,definitivas:definitivas};
+  }
+
+  // F-014: se quem cobriu uma ausência tinha vaga guardada, a troca dele vira definitiva (uma pessoa,
+  // uma vaga): quem ocupa a vaga antiga fica nela. Grava as vagas e devolve [{cobre, ausente, fica}].
+  function vagasCobertasPorDonos(fase,dados,vagas,substituidos){
+    const vagasFinais=vagasSemDonoRepetido(dados.times,fase.quadra,vagas);
+    const definitivas=[];
+    substituidos.forEach(s=>{
+      const chave=Object.keys(vagas).find(c=>chavePessoa(vagas[c])===chavePessoa(s.reserva));
+      if(chave===undefined||Object.prototype.hasOwnProperty.call(vagasFinais,chave)) return;
+      const {id,posicao}=vagaDaChave(chave), fica=(dados.times[id]||[])[posicao];
+      if(fica!==undefined&&chavePessoa(fica)!==chavePessoa(s.reserva)) definitivas.push({cobre:s.reserva,ausente:s.ausente,fica:fica});
+    });
+    gravarVagas(fase,vagasFinais);
+    return definitivas;
+  }
+
+  // "Fabi entrou no lugar de Ana" ou, quando a troca virou definitiva, "Fabi cobre a vaga de Ana; Léo fica no lugar de Fabi"
+  function textoDasCoberturas(resultado){
+    const definitivas=resultado.definitivas||[];
+    return resultado.substitutos.map(s=>{
+      const d=definitivas.find(item=>chavePessoa(item.cobre)===chavePessoa(s.reserva));
+      return d?d.cobre+' cobre a vaga de '+d.ausente+'; '+d.fica+' fica no lugar de '+d.cobre:s.reserva+' entrou no lugar de '+s.ausente;
+    }).join('; ');
+  }
+
+  // frase acrescentada às mensagens que não listam as coberturas (ex.: "Sem reservas suficientes")
+  function fraseDasDefinitivas(resultado){
+    const definitivas=resultado.definitivas||[];
+    return definitivas.length?' '+definitivas.map(d=>d.cobre+' cobre a vaga de '+d.ausente+'; '+d.fica+' fica no lugar de '+d.cobre).join('; ')+'.':'';
   }
 
   // ---------- substituir jogador (F-002) ----------
@@ -1017,20 +1051,48 @@ const Fila = (function () {
     return new Set(nomes.map(chavePessoa));
   }
 
-  // Põe cada dono de volta na sua vaga, sem mexer na fase. Dono ausente não volta (quem ocupa fica).
+  // F-014, "uma pessoa, uma vaga": quem ocupa SEM registro uma vaga dos times em quadra (ou de um
+  // time que tem registro) é dono dela e perde a vaga guardada, que fica com quem a ocupa. Repete,
+  // porque quem herda a vaga pode ser dono de outra. Os times considerados são fixados no início
+  // (quadra + times com registro): apagar um registro só aumenta quem fica, então o resultado não
+  // depende da ordem das chaves. Os times da fila sem registro ficam de fora de propósito: nos modos
+  // dinâmicos eles repetem as pessoas da quadra.
+  // Mesma regra de slotsWithoutRepeatedOwner em app/s/[id]/page.jsx e lib/server/session-commands.js.
+  function vagasSemDonoRepetido(times,quadra,vagas){
+    const resultado={...vagas};
+    const ids=new Set([...(quadra||[]),...Object.keys(resultado).map(chave=>vagaDaChave(chave).id)]);
+    for(;;){
+      const ficam=new Set();
+      ids.forEach(id=>(times[id]||[]).forEach((nome,posicao)=>{
+        if(!Object.prototype.hasOwnProperty.call(resultado,chaveDaVaga(id,posicao))) ficam.add(chavePessoa(nome));
+      }));
+      const chave=Object.keys(resultado).find(c=>ficam.has(chavePessoa(resultado[c])));
+      if(chave===undefined) return resultado;
+      delete resultado[chave];
+    }
+  }
+
+  // Põe cada dono de volta na sua vaga, sem mexer na fase. Dono ausente não volta (quem ocupa fica),
+  // e dono que já ocupa outra vaga em que fica também não (F-014).
   // Mesma regra de returnSlotsToOwners em app/s/[id]/page.jsx e lib/server/session-commands.js:
   // as três precisam continuar iguais.
-  function aplicarDonosNasVagas(times,vagas,ausentes){
+  function aplicarDonosNasVagas(times,vagas,ausentes,quadra){
+    const validas={};
     Object.keys(vagas).forEach(chave=>{
       const {id,posicao}=vagaDaChave(chave), dono=vagas[chave], time=times[id];
       if(!Array.isArray(time)||!(posicao>=0&&posicao<time.length)||typeof dono!=='string'||ausentes.has(chavePessoa(dono))) return;
-      time[posicao]=dono;
+      validas[chave]=dono;
+    });
+    const vagasFinais=vagasSemDonoRepetido(times,quadra,validas);
+    Object.keys(vagasFinais).forEach(chave=>{
+      const {id,posicao}=vagaDaChave(chave);
+      times[id][posicao]=vagasFinais[chave];
     });
   }
 
   // fim (ou cancelamento) da partida: cada vaga volta para o dono; quem não é dono de nenhuma fica nas reservas
   function devolverVagasAosDonos(fase,dados){
-    aplicarDonosNasVagas(dados.times,vagasDaFase(fase),new Set(estado.gestao.ausentes.map(chavePessoa)));
+    aplicarDonosNasVagas(dados.times,vagasDaFase(fase),new Set(estado.gestao.ausentes.map(chavePessoa)),fase.quadra);
     delete fase.vagasTemporarias;
     delete fase.substituicoes;
   }
@@ -1182,8 +1244,7 @@ const Fila = (function () {
     }else{
       delete vagas[chaveC];                 // quem entrou vira dono da vaga
       if(S) vagas[chaveS]=chavePessoa(donoS)===chavePessoa(entra)?donoC:donoS;   // a vaga aberta na fila fica com o antigo dono
-      // uma vaga por dono: se quem entrou era dono de outra vaga, aquela troca vira definitiva
-      Object.keys(vagas).forEach(chave=>{ if(chave!==chaveS&&chavePessoa(vagas[chave])===chavePessoa(entra)) delete vagas[chave]; });
+      // uma vaga por dono: vagasSemDonoRepetido (no fim) faz a troca antiga de quem entrou virar definitiva, em cascata
     }
     // dono ausente não recebe a vaga de volta: a troca vale como definitiva
     const ausentes=new Set(estado.gestao.ausentes.map(chavePessoa));
@@ -1198,7 +1259,7 @@ const Fila = (function () {
       const {id,posicao}=vagaDaChave(chave), ocupante=(dados.times[id]||[])[posicao];
       if(ocupante===undefined||chavePessoa(ocupante)===chavePessoa(vagas[chave])) delete vagas[chave];
     });
-    gravarVagas(fase,vagas);
+    gravarVagas(fase,vagasSemDonoRepetido(dados.times,fase.quadra,vagas));   // F-014: uma pessoa, uma vaga
 
     // quem sai conta como quem acabou de sair da quadra, sem somar jogo (regra 13)
     obterStats(sai).espera=0;
@@ -1242,15 +1303,15 @@ const Fila = (function () {
     if(ativos().length<4){
       const plural=resultado.semReserva.length>1;
       estado.gestao.mensagem=resultado.semReserva.length
-        ?'Sem reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. '+(plural?'Essas pessoas permanecem apenas nesta partida e não contam':'A pessoa permanece apenas nesta partida e não conta')+' no histórico ou ranking. Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.'
+        ?'Sem reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. '+(plural?'Essas pessoas permanecem apenas nesta partida e não contam':'A pessoa permanece apenas nesta partida e não conta')+' no histórico ou ranking. Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.'+fraseDasDefinitivas(resultado)
         :'Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.';
     }else if(resultado.refez){
       estado.gestao.mensagem='Não foi possível manter dois trios completos; a partida atual foi refeita em duplas.';
     }else if(resultado.semReserva.length){
       const plural=resultado.semReserva.length>1;
-      estado.gestao.mensagem='Sem reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. '+(plural?'Essas pessoas permanecem listadas apenas nesta partida; não contam':'A pessoa permanece listada apenas nesta partida; não conta')+' no histórico ou ranking e não entra nos próximos sorteios.';
+      estado.gestao.mensagem='Sem reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. '+(plural?'Essas pessoas permanecem listadas apenas nesta partida; não contam':'A pessoa permanece listada apenas nesta partida; não conta')+' no histórico ou ranking e não entra nos próximos sorteios.'+fraseDasDefinitivas(resultado);
     }else if(resultado.substitutos.length){
-      estado.gestao.mensagem='Ausência coberta: '+resultado.substitutos.map(s=>s.reserva+' entrou no lugar de '+s.ausente).join('; ')+'.';
+      estado.gestao.mensagem='Ausência coberta: '+textoDasCoberturas(resultado)+'.';
     }else{
       estado.gestao.mensagem='Ausência registrada. Os próximos sorteios foram refeitos.';
     }
@@ -1290,16 +1351,16 @@ const Fila = (function () {
     ajustarVagasAposParticipantes(chaveAntes);
     if(ativos().length<4){
       estado.gestao.mensagem=resultado.semReserva.length
-        ?'Pessoa adicionada, mas ainda não há reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.'
+        ?'Pessoa adicionada, mas ainda não há reservas suficientes para substituir '+resultado.semReserva.join(', ')+'. Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.'+fraseDasDefinitivas(resultado)
         :'Não é possível montar partidas futuras com menos de quatro pessoas disponíveis.';
     }else if(resultado.refez){
       estado.gestao.mensagem='Pessoa adicionada. Não foi possível manter dois trios; a partida foi refeita em duplas.';
     }else if(resultado.semReserva.length){
       const plural=resultado.semReserva.length>1;
-      estado.gestao.mensagem='Pessoa adicionada. '+(plural?'Essas pessoas permanecem listadas':'A pessoa permanece listada')+' apenas nesta partida, sem contar no histórico ou ranking.';
+      estado.gestao.mensagem='Pessoa adicionada. '+(plural?'Essas pessoas permanecem listadas':'A pessoa permanece listada')+' apenas nesta partida, sem contar no histórico ou ranking.'+fraseDasDefinitivas(resultado);
     }else{
       estado.gestao.mensagem='Pessoa adicionada. '+(resultado.substitutos.length
-        ?resultado.substitutos.map(s=>s.reserva+' entrou no lugar de '+s.ausente).join('; ')+'.'
+        ?textoDasCoberturas(resultado)+'.'
         :'Ela entra nos sorteios futuros, após o jogo atual.');
     }
     if(campo)campo.value='';
@@ -2560,7 +2621,7 @@ const Fila = (function () {
     const fase = estado && estado.fases ? faseAtual() : null;
     if (comDonosNasVagas && fase && fase.vagasTemporarias) {
       planoExportado = structuredClone(plano);
-      aplicarDonosNasVagas(planoExportado.fases[estado.faseAtual].times, vagasDaFase(fase), new Set((estado.gestao?.ausentes || []).map(chavePessoa)));
+      aplicarDonosNasVagas(planoExportado.fases[estado.faseAtual].times, vagasDaFase(fase), new Set((estado.gestao?.ausentes || []).map(chavePessoa)), fase.quadra);
     }
     return { plano: planoExportado, linhas: linhasDoSorteio, formulario: formularioDoSorteio };
   }

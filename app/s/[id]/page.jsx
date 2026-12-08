@@ -372,19 +372,45 @@ function rebuildAfterRosterChange(plan, state, phase, progress, redrawCourt = fa
   }
 }
 
+// F-014, "uma pessoa, uma vaga": quem ocupa SEM registro uma vaga dos times em quadra (ou de um time
+// que tem registro) é dono dela e perde a vaga guardada, em cascata. Os times considerados são fixados
+// no início, então o resultado não depende da ordem das chaves (o JSONB não preserva a ordem).
+// Mesma regra de vagasSemDonoRepetido em public/fila.js e de slotsWithoutRepeatedOwner em
+// lib/server/session-commands.js.
+function slotsWithoutRepeatedOwner(teams, court, slots) {
+  const result = { ...slots };
+  const teamIds = new Set([...(court || []), ...Object.keys(result).map(key => Number(key.split(':')[0]))]);
+  for (;;) {
+    const staying = new Set();
+    teamIds.forEach(teamId => (teams[teamId] || []).forEach((name, position) => {
+      if (!Object.prototype.hasOwnProperty.call(result, teamId + ':' + position)) staying.add(playerKey(name));
+    }));
+    const key = Object.keys(result).find(slotKey => staying.has(playerKey(result[slotKey])));
+    if (key === undefined) return result;
+    delete result[key];
+  }
+}
+
 // F-002: no fim da partida, cada vaga de troca "só nesta partida" volta para o dono
-// (progress.vagasTemporarias = { "idDoTime:posição": dono }); dono ausente não volta.
+// (progress.vagasTemporarias = { "idDoTime:posição": dono }); dono ausente não volta,
+// nem dono que já ocupa outra vaga em que fica (F-014).
 // Mesma regra de aplicarDonosNasVagas/devolverVagasAosDonos em public/fila.js e de
 // returnSlotsToOwners em lib/server/session-commands.js: as três precisam continuar iguais.
 function returnSlotsToOwners(phase, progress, state) {
   const slots = progress.vagasTemporarias && typeof progress.vagasTemporarias === 'object' ? progress.vagasTemporarias : {};
   const absent = new Set((state.gestao?.ausentes || []).map(playerKey));
+  const valid = {};
   for (const key of Object.keys(slots)) {
     const [teamId, position] = key.split(':').map(Number);
     const owner = slots[key];
     const team = phase.times?.[teamId];
     if (!Array.isArray(team) || !(position >= 0 && position < team.length) || typeof owner !== 'string' || absent.has(playerKey(owner))) continue;
-    team[position] = owner;
+    valid[key] = owner;
+  }
+  const finalSlots = slotsWithoutRepeatedOwner(phase.times || {}, progress.quadra, valid);
+  for (const key of Object.keys(finalSlots)) {
+    const [teamId, position] = key.split(':').map(Number);
+    phase.times[teamId][position] = finalSlots[key];
   }
   delete progress.vagasTemporarias;
   delete progress.substituicoes;
