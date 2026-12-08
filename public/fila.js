@@ -277,6 +277,13 @@ const Fila = (function () {
     return (dadosDaFase().times[idB]||[]).some(p=>A.has(chavePessoa(p)));
   }
 
+  // F-010: fases montadas por pessoa (dupla dinâmica Modelo 1 e trio rotativo Modelo 1), em que a
+  // mesma pessoa aparece em vários times da fila. A marca pode estar só no plano (andamento recém-sorteado
+  // ou salvo antes da F-010), por isso o plano também é consultado (mesmo critério da F-001).
+  function faseMontaPorPessoa(fase){
+    return !!(fase.dinamico || dadosDaFase().dinamico);
+  }
+
   function retirarProximoCompativel(fase,idContra){
     for(let tentativa=0;tentativa<2;tentativa++){
       if(fase.fila.length && fase.fila.every(item=>item.jogou)) fase.fila.forEach(item=>{item.jogou=false;});
@@ -1307,9 +1314,13 @@ const Fila = (function () {
   }
 
   function colocarDoisNovosEmQuadra(fase) {
-    if(fase.dinamico){
+    if(faseMontaPorPessoa(fase)){
       const novos=retirarDoisCompativeis(fase);
       if(novos){ fase.quadra=novos; novos.forEach(id=>{fase.sequencia[id]=1;}); return; }
+      // F-010: sem par sem pessoa em comum, não monta partida com a mesma pessoa dos dois lados.
+      fase.bloqueada=true;
+      estado.gestao.mensagem='Resultado registrado. '+TEXTO_SEM_OUTROS_TIMES+'.';
+      return;
     }
     const primeiro = retirarProximoDaFila(fase);
     const segundo = retirarProximoDaFila(fase);
@@ -1339,7 +1350,7 @@ const Fila = (function () {
       return;
     }
 
-    if(fase.dinamico){
+    if(faseMontaPorPessoa(fase)){
       fase.fila.push({id:idPerdedor,jogou:true});
       const maximo=vencedorPermanece()?JOGOS_SEGUIDOS_MAXIMO:1;
       if(fase.sequencia[idVencedor]>=maximo){

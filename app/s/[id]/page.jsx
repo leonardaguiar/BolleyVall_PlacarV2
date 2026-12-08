@@ -250,6 +250,29 @@ function getTwoCompatible(progress, phase, againstId = null) {
   return [first.id, second.id];
 }
 
+// F-010: mesma regra de retirarDoisCompativeis em public/fila.js (duas tentativas, a 2ª depois de
+// reiniciar as marcações "já jogou"). Devolve os dois primeiros times da fila sem pessoa em comum.
+function takeTwoCompatible(progress, phase) {
+  const shareSomeone = (idA, idB) => {
+    const namesA = new Set((phase.times[idA] || []).map(playerKey));
+    return (phase.times[idB] || []).some(name => namesA.has(playerKey(name)));
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (progress.fila.length > 1 && progress.fila.every(item => item.jogou)) progress.fila.forEach(item => { item.jogou = false; });
+    for (let i = 0; i < progress.fila.length; i++) {
+      if (progress.fila[i].jogou) continue;
+      for (let j = i + 1; j < progress.fila.length; j++) {
+        if (progress.fila[j].jogou || shareSomeone(progress.fila[i].id, progress.fila[j].id)) continue;
+        const a = progress.fila[i].id, b = progress.fila[j].id;
+        progress.fila.splice(j, 1); progress.fila.splice(i, 1);
+        return [a, b];
+      }
+    }
+    progress.fila.forEach(item => { item.jogou = false; });
+  }
+  return null;
+}
+
 function getOneCompatible(progress, phase, againstId) {
   const against = new Set((phase.times[againstId] || []).map(playerKey));
   let index = progress.fila.findIndex(item => !item.jogou
@@ -385,6 +408,34 @@ function markCorrected(row, original) {
     if (Object.prototype.hasOwnProperty.call(original, key)) row[key] = original[key];
     else delete row[key];
   }
+}
+
+// F-010: dupla dinâmica Modelo 1. Mesma ordem do ramo "faseMontaPorPessoa" de atualizarFilaDepoisDoJogo
+// em public/fila.js, para que o placar da sala e o Sortear cheguem à mesma partida.
+function finishDynamicPairsMatch(next, phase, progress, winnerId, loserId) {
+  const state = next.state;
+  progress.fila ||= [];
+  progress.sequencia ||= {};
+  progress.fila.push({ id: loserId, jogou: true });
+  const maxGames = winnerStays(next.plan, state, phase) ? 2 : 1;
+  let challenger = null;
+  if (Number(progress.sequencia[winnerId] || 1) < maxGames) challenger = getOneCompatible(progress, phase, winnerId);
+  if (challenger !== null) {
+    progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
+    progress.sequencia[challenger] = 1;
+    progress.quadra = [winnerId, challenger];
+    return;
+  }
+  // o vencedor sai (atrás de quem perdeu) e entram dois times sem pessoa em comum
+  progress.fila.push({ id: winnerId, jogou: true });
+  const nextIds = takeTwoCompatible(progress, phase);
+  if (nextIds) {
+    progress.quadra = nextIds;
+    nextIds.forEach(id => { progress.sequencia[id] = 1; });
+    return;
+  }
+  progress.bloqueada = true;
+  state.gestao.mensagem = 'Resultado registrado. Não há outros times para entrar na quadra.';
 }
 
 function finishLocalMatch(next, phase, progress, winnerSide) {
@@ -550,6 +601,8 @@ function finishLocalMatch(next, phase, progress, winnerSide) {
         nextIds.forEach(id => { progress.sequencia[id] = 1; });
       } else rebuildAfterRosterChange(next.plan, state, phase, progress, true);
     }
+  } else if (phase.dinamico) {
+    finishDynamicPairsMatch(next, phase, progress, winnerId, loserId);
   } else {
     advanceLocalQueue(progress, winnerId, loserId, winnerStays(next.plan, state, phase) ? 2 : 1);
   }
