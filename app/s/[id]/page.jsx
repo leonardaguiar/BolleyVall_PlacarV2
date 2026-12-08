@@ -1437,7 +1437,7 @@ export default function SharedSessionPage() {
           <button type="button" disabled={connection !== 'connected' || controlBusy} onClick={() => controlAction('release')}>Liberar controle</button>
         )}
         <SyncManager roomId={id} autoOpen triggerClassName="shared-links-launch" />
-        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair da sala</button>
+        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair</button>
       </> : <>
         <span className="shared-control-state">{controlLabel}</span>
         {session.status === 'active' && session.role === 'operator' && (!control?.held || (control?.takeoverAvailable && !control?.reservedForThisAccess)) && (
@@ -1450,7 +1450,7 @@ export default function SharedSessionPage() {
           <button type="button" disabled={connection !== 'connected' || controlBusy} onClick={() => controlAction('release')}>Liberar controle</button>
         )}
         {session.role === 'viewer' && <span className="shared-control-note">Visualizador não pode assumir o controle.</span>}
-        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair da sala</button>
+        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair</button>
       </>}
       {controlMessage && <span className="shared-control-message" role="status">{controlMessage}</span>}
     </section>
