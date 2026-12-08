@@ -769,11 +769,35 @@
     Compartilhar.prepararLink();
   });
 
-  const SYNC_STORAGE_KEY = 'bolleyvall-sync-manager-v1';
-  function getSyncSession(){
-    try { return JSON.parse(localStorage.getItem(SYNC_STORAGE_KEY) || 'null'); }
-    catch { return null; }
+  // F-011: "guarda do histórico" (mesma marca de app/s/[id]/page.jsx). Depois de "Sair da sala", o
+  // Sortear da sala reaberto pelo "Voltar" do navegador vai para o placar local sem consultar a sala.
+  function chaveSaiuDaSala(id){ return 'bolleyvall-saiu-da-sala:' + id; }
+  function saiuDaSala(id){
+    try { return sessionStorage.getItem(chaveSaiuDaSala(id)) === '1'; } catch { return false; }
   }
+  function idDaSalaNoEndereco(){
+    const params = new URLSearchParams(location.search);
+    return params.get('organizador') || params.get('visualizador') || '';
+  }
+  // na carga: true se o Sortear da sala veio do "Voltar"/"Avançar" depois de a pessoa sair da sala;
+  // numa navegação nova (link, "Sortear time" de dentro da sala) apaga a marca
+  function reabertoDepoisDeSair(){
+    const id = idDaSalaNoEndereco();
+    if (!id) return false;
+    const entrada = typeof performance !== 'undefined' && performance.getEntriesByType
+      ? performance.getEntriesByType('navigation')[0] : null;
+    if (!entrada || entrada.type !== 'back_forward') {
+      try { sessionStorage.removeItem(chaveSaiuDaSala(id)); } catch {}
+      return false;
+    }
+    return saiuDaSala(id);
+  }
+  // página restaurada do cache de voltar/avançar (o código de abertura não roda de novo)
+  window.addEventListener('pageshow', evento => {
+    const id = idDaSalaNoEndereco();
+    if (evento.persisted && id && saiuDaSala(id)) location.replace('/');
+  });
+
   function deviceIdFor(sessionId){
     const key = 'bolleyvall-device:' + sessionId;
     let deviceId = sessionStorage.getItem(key);
@@ -972,37 +996,22 @@
     if (!attempt.response.ok) throw new Error(attempt.result.error || 'Não foi possível encerrar a competição.');
     return attempt.result;
   }
+  // F-011: "Encerrar competição" só existe no Sortear aberto de dentro da sala (modo organizador).
+  // No Sortear local fica sempre escondido: nada feito fora da sala pode encerrá-la.
   function updateFinishButton(){
-    const session = sharedOrganizerContext
-      ? { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token, status: 'active' }
-      : getSyncSession();
     const button = $('finishCompetition');
     if (!button) return;
-    button.hidden = !(session?.id && session?.token && (session.status === 'active' || !session.status));
-  }
-  async function finishRoomIfReplaced(nextPlanId){
-    const session = getSyncSession();
-    if (!session?.id || !session?.token || ['finished', 'archived'].includes(session.status) || session.sourcePlanId === nextPlanId) return;
-    try {
-      const result = await finishSharedCompetition(session);
-      localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify({ ...session, status: result.status }));
-      return null;
-    } catch (error) {
-      return 'Não foi possível encerrar a sala anterior: ' + error.message;
-    }
+    button.hidden = !sharedOrganizerContext;
   }
 
   $('finishCompetition').addEventListener('click', async ()=>{
-    const session = sharedOrganizerContext
-      ? { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token, status: 'active' }
-      : getSyncSession();
-    if (!session?.id || !session?.token || (session.status && session.status !== 'active')) return;
+    if (!sharedOrganizerContext) return;
+    const session = { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token };
     if (!confirm('Encerrar esta competição? Se o controle tiver expirado, será recuperado pelo organizador. A sala continuará acessível pelos links atuais somente para visualização.')) return;
     const button = $('finishCompetition');
     button.disabled = true;
     try {
-      const result = await finishSharedCompetition(session);
-      localStorage.setItem(SYNC_STORAGE_KEY, JSON.stringify({ ...session, status: result.status }));
+      await finishSharedCompetition(session);
       mostrarAviso('Competição encerrada. Os links atuais continuam disponíveis somente para visualização.');
       updateFinishButton();
     } catch (error) {
@@ -1013,7 +1022,7 @@
   $('go').addEventListener('click', async ()=>{
     if (sharedOrganizerContext) return;
     try{
-      if(Fila.temProgresso() && !confirm('Sortear de novo encerra a sala compartilhada vinculada e apaga o acompanhamento atual (fila e resultados). Continuar?')){
+      if(Fila.temProgresso() && !confirm('Sortear de novo apaga o acompanhamento atual (fila e resultados). Continuar?')){
         return;
       }
       lines = build();
@@ -1023,9 +1032,6 @@
       $('avisoRecebido').hidden = true;
       mostrarResultado();
       updateFinishButton();
-      const finishWarning = await finishRoomIfReplaced(currentPlan.id);
-      updateFinishButton();
-      if (finishWarning) mostrarAviso('O novo sorteio começou, mas ' + finishWarning);
       $('tracker').scrollIntoView({behavior:'smooth'});
     }catch(e){
       $('err').textContent = e.message;
@@ -1180,10 +1186,9 @@
 
     lines = recebido.linhas;
     Fila.iniciarComAndamento(recebido.plano, recebido.linhas, recebido.formulario, recebido.andamento);
-    const finishWarning = await finishRoomIfReplaced(recebido.plano.id);
     aplicarFormulario(recebido.formulario);
     mostrarResultado(false);
-    mostrarAviso('Andamento recebido (' + jogosNoLink + ' jogo(s), gerado às ' + hora + '). Você pode continuar daqui.' + (finishWarning ? ' ' + finishWarning : ''));
+    mostrarAviso('Andamento recebido (' + jogosNoLink + ' jogo(s), gerado às ' + hora + '). Você pode continuar daqui.');
     updateFinishButton();
     Compartilhar.prepararLink();
   }
@@ -1196,10 +1201,9 @@
 
     lines = recebido.linhas;
     Fila.iniciar(recebido.plano, recebido.linhas, recebido.formulario);
-    const finishWarning = await finishRoomIfReplaced(recebido.plano.id);
     aplicarFormulario(recebido.formulario);
     mostrarResultado(false);
-    mostrarAviso('Sorteio recebido por link. O acompanhamento começa do zero neste aparelho.' + (finishWarning ? ' ' + finishWarning : ''));
+    mostrarAviso('Sorteio recebido por link. O acompanhamento começa do zero neste aparelho.');
     updateFinishButton();
     Compartilhar.prepararLink();
   }
@@ -1350,6 +1354,8 @@
     Compartilhar.limparLinkDaBarra();
   }
   ArmazenamentoLocal.ready.then(async ()=>{
+    // F-011: Sortear da sala reaberto pelo "Voltar" depois de sair → placar local, sem consultar a sala
+    if (reabertoDepoisDeSair()) { location.replace('/'); return; }
     const organizerMode = iniciarModoOrganizadorCompartilhado();
     if (organizerMode) await abrirSalaOrganizadorCompartilhada();
     else {

@@ -90,26 +90,7 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
     setHasDraw(!!readLocalDraw());
   }, [roomId, autoOpen]);
 
-  useEffect(() => {
-    if (roomId || !session?.id || !session?.token || session.status !== 'active') return undefined;
-    const deviceId = deviceIdFor(session.id);
-    let inFlight = false;
-    const renew = async () => {
-      if (inFlight || document.visibilityState !== 'visible' || !navigator.onLine) return;
-      inFlight = true;
-      try {
-        await fetch(`/api/sessions/${session.id}/control`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${session.token}`, 'X-Device-Id': deviceId, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'renew' }),
-          cache: 'no-store'
-        });
-      } catch {}
-      finally { inFlight = false; }
-    };
-    const timer = setInterval(renew, 10000);
-    return () => clearInterval(timer);
-  }, [roomId, session?.id, session?.status, session?.token]);
+  // F-011: o placar local não renova mais o controle da sala (o controle fica só com quem está dentro dela)
 
   function saveSession(next, nextLinks = links, nextArchives = archives) {
     setSession(next);
@@ -277,9 +258,11 @@ export default function SyncManager({ roomId = null, autoOpen = false, triggerCl
           <div className="sync-link-row"><strong>Organizador</strong><input readOnly value={organizerShareUrl(session)} onFocus={event => event.target.select()} /><button type="button" onClick={() => copy(organizerShareUrl(session))}>Copiar</button><button type="button" onClick={() => openOrganizer(session.organizerUrl)}>Abrir</button></div>
           {ROLES.map(([role, label]) => <div className="sync-access" key={role}>
             <strong>{label}</strong>
-            {links[role] ? <><input readOnly value={links[role]} onFocus={event => event.target.select()} /><button type="button" disabled={busy} onClick={() => copy(links[role])}>Copiar</button><button type="button" disabled={busy} onClick={() => revoke(role)}>Revogar</button></> : <span>Acesso revogado ou ainda não emitido.</span>}
-            <button type="button" disabled={busy} onClick={() => renew(role)}>{links[role] ? 'Renovar' : 'Emitir link'}</button>
+            {links[role] ? <><input readOnly value={links[role]} onFocus={event => event.target.select()} /><button type="button" disabled={busy} onClick={() => copy(links[role])}>Copiar</button>{roomId && <button type="button" disabled={busy} onClick={() => revoke(role)}>Revogar</button>}</> : <span>Acesso revogado ou ainda não emitido.</span>}
+            {/* F-011: renovar, emitir e revogar mudam a sala; só dentro dela ("Links da sala") */}
+            {roomId && <button type="button" disabled={busy} onClick={() => renew(role)}>{links[role] ? 'Renovar' : 'Emitir link'}</button>}
           </div>)}
+          {!roomId && <p>Para criar outra sala, abra esta sala e use Encerrar competição.</p>}
           <small>ID da sala: {session.id}</small>
           {archivedLinks()}
         </>}

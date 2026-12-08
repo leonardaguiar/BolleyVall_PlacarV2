@@ -8,6 +8,8 @@ import { readSharedSession, updateSharedSession } from '../../../lib/client/shar
 import DuplasModelo2 from '../../../public/duplas-modelo2.js';
 
 const NETWORK_TIMEOUT_MS = 8000;
+// F-011: tempo máximo esperando o servidor liberar o controle ao sair da sala
+const LEAVE_RELEASE_TIMEOUT_MS = 3000;
 
 async function fetchJsonWithTimeout(url, options, requestsRef) {
   const controller = new AbortController();
@@ -29,6 +31,29 @@ function createDeviceId() {
     const value = Math.floor(Math.random() * 16);
     return (character === 'x' ? value : (value & 0x3) | 0x8).toString(16);
   });
+}
+
+// F-011: "guarda do histórico". Ao sair da sala, a aba grava esta marca; se uma página da sala
+// (ou do Sortear da sala) for reaberta pelo "Voltar" do navegador, ela vai para o placar local
+// sem consultar a sala. Uma navegação nova (link colado, "Abrir", link curto) apaga a marca.
+const leftRoomKey = roomId => `bolleyvall-saiu-da-sala:${roomId}`;
+
+function markLeftRoom(roomId) {
+  try { sessionStorage.setItem(leftRoomKey(roomId), '1'); } catch { /* armazenamento indisponível */ }
+}
+
+function hasLeftRoom(roomId) {
+  try { return sessionStorage.getItem(leftRoomKey(roomId)) === '1'; } catch { return false; }
+}
+
+// Na carga da página: true se ela veio do "Voltar"/"Avançar" depois de a pessoa ter saído da sala
+function reopenedAfterLeaving(roomId) {
+  const navigationType = performance.getEntriesByType?.('navigation')?.[0]?.type;
+  if (navigationType !== 'back_forward') {
+    try { sessionStorage.removeItem(leftRoomKey(roomId)); } catch { /* armazenamento indisponível */ }
+    return false;
+  }
+  return hasLeftRoom(roomId);
 }
 
 function elapsedSeconds(score) {
@@ -812,6 +837,7 @@ export default function SharedSessionPage() {
   const [controlMessage, setControlMessage] = useState('');
   const [controlBusy, setControlBusy] = useState(false);
   const [pendingConfirmation, setPendingConfirmation] = useState(null);
+  const [leaving, setLeaving] = useState(false);
   const [clockNow, setClockNow] = useState(Date.now());
   const loadSessionRef = useRef(null);
   const connectionRef = useRef('connecting');
@@ -920,6 +946,11 @@ export default function SharedSessionPage() {
   }
 
   useEffect(() => {
+    // F-011: reaberta pelo "Voltar" depois de sair → placar local, sem nenhuma chamada à sala
+    if (reopenedAfterLeaving(id)) {
+      window.location.replace('/');
+      return undefined;
+    }
     const token = decodeURIComponent(location.hash.slice(1));
     if (!token) { setError('Este link não contém um token de acesso válido.'); return; }
     const storageKey = `bolleyvall-device:${id}`;
@@ -1020,6 +1051,15 @@ export default function SharedSessionPage() {
       requestsRef.current.forEach(request => request.abort());
     };
   }, [id, updateConnection]);
+
+  // F-011: página restaurada do cache de voltar/avançar (os efeitos não rodam de novo) depois de sair
+  useEffect(() => {
+    const onPageShow = event => {
+      if (event.persisted && hasLeftRoom(id)) window.location.replace('/');
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, [id]);
 
   useEffect(() => {
     if (!session?.control?.ownedByThisDevice || !accessToken || !deviceId || session.status !== 'active') return undefined;
@@ -1249,10 +1289,53 @@ export default function SharedSessionPage() {
     if (canOrganize) setPendingConfirmation({ type: 'command.undo', message: 'Desfazer a última ação registrada na sala?' });
   }
 
+  // F-011: sair da sala. Nunca encerra a sala; só libera o controle se ele for deste aparelho.
+  async function leaveRoom() {
+    if (leaving) return;
+    setLeaving(true);
+    const current = sessionRef.current;
+    const ownsControl = current?.status === 'active'
+      && current?.control?.ownedByThisDevice
+      && ['organizer', 'operator'].includes(current.role);
+    if (ownsControl && accessToken && deviceId && navigator.onLine) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), LEAVE_RELEASE_TIMEOUT_MS);
+      try {
+        await fetch(`/api/sessions/${id}/control`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'X-Device-Id': deviceId, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'release' }),
+          cache: 'no-store',
+          keepalive: true,
+          signal: controller.signal
+        });
+      } catch { /* sem resposta: o controle fica livre depois de 1 minuto sem sinal */ }
+      finally { clearTimeout(timeout); }
+    }
+    markLeftRoom(id);
+    window.location.replace('/');
+  }
+
+  function askLeaveRoom() {
+    if (leaving) return;
+    if (session?.role === 'viewer') {
+      void leaveRoom();
+      return;
+    }
+    const unsentWarning = queueRef.current.length > 0
+      ? ' Há ações ainda não enviadas; ao sair elas podem se perder.'
+      : '';
+    setPendingConfirmation({
+      type: 'room.leave',
+      message: `Sair da sala? A sala continua para os outros. Você pode voltar pelo mesmo link.${unsentWarning}`
+    });
+  }
+
   function confirmPendingAction() {
     const action = pendingConfirmation?.type;
     setPendingConfirmation(null);
-    if (action === 'competition.finish') finishCompetition();
+    if (action === 'room.leave') void leaveRoom();
+    else if (action === 'competition.finish') finishCompetition();
     else if (action) sendCommand(action, pendingConfirmation?.data || {});
   }
   const controlLabel = !control
@@ -1354,6 +1437,7 @@ export default function SharedSessionPage() {
           <button type="button" disabled={connection !== 'connected' || controlBusy} onClick={() => controlAction('release')}>Liberar controle</button>
         )}
         <SyncManager roomId={id} autoOpen triggerClassName="shared-links-launch" />
+        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair da sala</button>
       </> : <>
         <span className="shared-control-state">{controlLabel}</span>
         {session.status === 'active' && session.role === 'operator' && (!control?.held || (control?.takeoverAvailable && !control?.reservedForThisAccess)) && (
@@ -1366,6 +1450,7 @@ export default function SharedSessionPage() {
           <button type="button" disabled={connection !== 'connected' || controlBusy} onClick={() => controlAction('release')}>Liberar controle</button>
         )}
         {session.role === 'viewer' && <span className="shared-control-note">Visualizador não pode assumir o controle.</span>}
+        <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair da sala</button>
       </>}
       {controlMessage && <span className="shared-control-message" role="status">{controlMessage}</span>}
     </section>
