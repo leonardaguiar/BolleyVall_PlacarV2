@@ -15,7 +15,7 @@ next-env.d.ts
 !.env.example
 *.pem
 *.key
-.claude/settings.local.json
+.claude/
 
 # Pacotes de publicação (o .replit vai para o Git de propósito)
 releases/
