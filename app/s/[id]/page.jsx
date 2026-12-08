@@ -119,12 +119,14 @@ function teamFits(team, size, config) {
   return config.cap.exact ? men === config.cap.N : men <= config.cap.N;
 }
 
-function chooseTeams(people, size, count, config, state, { exclude = [], used = [], mixed = false } = {}) {
+// forbidden (F-018, opcional): chaves de times que não podem ser formados
+function chooseTeams(people, size, count, config, state, { exclude = [], used = [], mixed = false, forbidden = null } = {}) {
   const reserved = new Set(exclude.map(playerKey));
   const usedSet = new Set(used);
   const pool = people.slice().sort(() => Math.random() - 0.5);
   const candidates = combinationsOf(pool, size, size === 3 ? 20000 : 50000)
-    .filter(team => teamFits(team, size, config) && team.every(person => !reserved.has(playerKey(person.n))))
+    .filter(team => teamFits(team, size, config) && team.every(person => !reserved.has(playerKey(person.n)))
+      && !(forbidden && forbidden.has(DuplasModelo2.chaveDupla(team))))
     .map(team => {
       const wait = team.reduce((sum, person) => sum + (state.gestao.stats[playerKey(person.n)]?.espera || 0), 0);
       const score = team.reduce((sum, person) => sum + playerPriority(person, state), 0)
@@ -155,7 +157,7 @@ function winningPairs(state) {
 }
 
 // Dupla Modelo 2: escolhe as duplas pelas prioridades combinadas (veja duplas-modelo2.js)
-function chooseModel2Pairs(plan, state, people, count, { exclude = [], used = [], mixed = false, opponent = null } = {}) {
+function chooseModel2Pairs(plan, state, people, count, { exclude = [], used = [], mixed = false, opponent = null, forbidden = null } = {}) {
   const reserved = new Set(exclude.map(playerKey));
   return DuplasModelo2.escolherDuplas({
     pessoas: people.filter(person => !reserved.has(playerKey(person.n))),
@@ -165,8 +167,31 @@ function chooseModel2Pairs(plan, state, people, count, { exclude = [], used = []
     usadas: used,
     vencedoras: winningPairs(state),
     misto: mixed,
+    proibidas: forbidden,
     adversario: opponent
   });
+}
+
+// F-018: acrescenta em nextTeams (ids) os times que faltam, sem as pessoas do vencedor sempre que possível.
+// Mesma regra de completarSemOVencedorModelo2 em public/fila.js (a regra fica em duplas-modelo2.js).
+function completeWithoutWinner(plan, state, phase, progress, winnerId, nextTeams) {
+  const model = phase.modelo2;
+  const reserved = nextTeams.flatMap(id => phase.times[id] || []);
+  const reservedKeys = new Set(reserved.map(playerKey));
+  const opponent = nextTeams.length === 1 ? reserved : null;
+  const choose = (people, count, { misto, proibidas }) => (model.tamanho === 2
+    ? chooseModel2Pairs(plan, state, people, count, { mixed: misto, used: model.usadas, opponent, forbidden: proibidas })
+    : chooseTeams(people, model.tamanho, count, { cap: model.cap }, state, { mixed: misto, used: model.usadas, forbidden: proibidas }));
+  const teams = DuplasModelo2.completarSemVencedor({
+    livres: activePlayers(plan, state).filter(person => !reservedKeys.has(playerKey(person.n))),
+    vencedores: phase.times[winnerId] || [],
+    quantas: 2 - nextTeams.length,
+    tamanho: model.tamanho,
+    misto: !!model.misto,
+    prioridade: person => playerPriority(person, state),
+    escolher: choose
+  });
+  teams.forEach(team => nextTeams.push(addRuntimeTeam(phase, progress, team)));
 }
 
 function addRuntimeTeam(phase, progress, team) {
@@ -567,6 +592,8 @@ function finishLocalMatch(next, phase, progress, winnerSide) {
         } else progress.bloqueada = true;
       } else {
         let nextTeams = prepared.slice(0, 2);
+        // F-018: o vencedor tem de sair; o que falta é montado sem as pessoas dele
+        if (nextTeams.length < 2) completeWithoutWinner(next.plan, state, phase, progress, winnerId, nextTeams);
         while (nextTeams.length < 2) {
           const reserved = nextTeams.flatMap(id => phase.times[id] || []);
           const opponent = nextTeams.length === 1 ? reserved : null;

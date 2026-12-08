@@ -554,7 +554,8 @@ const Fila = (function () {
     return chaves;
   }
 
-  function escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario){
+  // extra (F-018, opcional): { misto, proibidas } — misto troca o do modelo; proibidas são formações que não podem sair
+  function escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario,extra={}){
     const reservados=new Set((nomesReservados||[]).map(chavePessoa));
     return DuplasModelo2.escolherDuplas({
       pessoas:pessoas.filter(p=>!reservados.has(chavePessoa(p.n))),
@@ -563,23 +564,28 @@ const Fila = (function () {
       niveis:niveisDoPlano(),
       usadas:fase.modelo2.usadas||[],
       vencedoras:duplasVencedoras(),
-      misto:fase.modelo2.misto,
+      misto:extra.misto!==undefined?extra.misto:fase.modelo2.misto,
+      proibidas:extra.proibidas||null,
       adversario:adversario||null
     });
   }
 
   // "adversario": nomes da equipe que a primeira formação vai enfrentar, quando já se sabe
-  function escolherFormacoesModelo2(fase,pessoas,quantas,nomesReservados=[],adversario=null){
+  // "extra": o mesmo de escolherDuplasModelo2
+  function escolherFormacoesModelo2(fase,pessoas,quantas,nomesReservados=[],adversario=null,extra={}){
     const modelo=fase.modelo2,k=modelo.tamanho;
     if(!modelo||quantas<1) return [];
     normalizarUsadasPorFormato(modelo);
-    if(k===2) return escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario);
+    if(k===2) return escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario,extra);
     const reservados=new Set(nomesReservados.map(chavePessoa));
-    const candidatos=gerarCombinacoesModelo2(pessoas,k,modelo.cap).filter(time=>time.every(p=>!reservados.has(chavePessoa(p.n))));
+    const proibidas=extra.proibidas||new Set();
+    const candidatos=gerarCombinacoesModelo2(pessoas,k,modelo.cap)
+      .filter(time=>time.every(p=>!reservados.has(chavePessoa(p.n)))&&!proibidas.has(DuplasModelo2.chaveDupla(time)));
+    const comMisto=extra.misto!==undefined?extra.misto:modelo.misto;
     const usadas=new Set(modelo.usadas||[]);
     const pontuar=time=>{
       const espera=time.reduce((s,p)=>s+prioridadePessoa(p),0);
-      const misto=modelo.misto&&time.some(p=>p.g==='M')&&time.some(p=>p.g==='F')?1000000:0;
+      const misto=comMisto&&time.some(p=>p.g==='M')&&time.some(p=>p.g==='F')?1000000:0;
       const nova=usadas.has(assinaturaEquipe(time.map(p=>p.n)))?0:1000000000;
       return espera+misto+nova+Math.random();
     };
@@ -624,6 +630,25 @@ const Fila = (function () {
     novos.forEach(time=>fase.fila.push({id:adicionarTimeModelo2(fase,time),jogou:false}));
   }
 
+  // F-018: acrescenta em "proximos" (ids) os times que faltam, sem as pessoas do vencedor sempre que possível.
+  // O time vencedor já está com os donos de volta às vagas (F-002), então o substituto que venceu fica livre.
+  function completarSemOVencedorModelo2(fase,idVencedor,proximos){
+    const modelo=fase.modelo2;
+    const reservados=proximos.flatMap(id=>dadosDaFase().times[id]||[]);
+    const chavesReservadas=new Set(reservados.map(chavePessoa));
+    const adversario=proximos.length===1?reservados:null;
+    const novos=DuplasModelo2.completarSemVencedor({
+      livres:ativos().filter(p=>!chavesReservadas.has(chavePessoa(p.n))),
+      vencedores:dadosDaFase().times[idVencedor]||[],
+      quantas:2-proximos.length,
+      tamanho:modelo.tamanho,
+      misto:!!modelo.misto,
+      prioridade:prioridadePessoa,
+      escolher:(pessoas,quantas,extra)=>escolherFormacoesModelo2(fase,pessoas,quantas,[],adversario,extra)
+    });
+    novos.forEach(time=>proximos.push(adicionarTimeModelo2(fase,time)));
+  }
+
   // vencedorSai: usado pelo cancelamento de partida, que tira os dois times da quadra
   function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor,{vencedorSai=false}={}){
     const modelo=fase.modelo2,k=modelo.tamanho;
@@ -651,6 +676,9 @@ const Fila = (function () {
       preparados.forEach(id=>fase.fila.push({id:id,jogou:false}));
     }else{
       let proximos=preparados.slice(0,2);
+      // F-018: o vencedor tem de sair; o que falta é montado sem as pessoas dele (o cancelamento, F-001, fica como antes).
+      // Mesma regra no placar da sala (finishLocalMatch em app/s/[id]/page.jsx).
+      if(!vencedorSai&&proximos.length<2) completarSemOVencedorModelo2(fase,idVencedor,proximos);
       while(proximos.length<2){
         const reservados=proximos.flatMap(id=>dadosDaFase().times[id]||[]);
         const adversario=proximos.length===1?reservados:null;

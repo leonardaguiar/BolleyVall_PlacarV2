@@ -10,7 +10,6 @@
 // Se o usuário não aprovar alguma, basta apagar a entrada: a simulação volta a reprovar com a semente.
 import { consultar, chavePessoa } from './estado.mjs';
 
-const TIPOS_MODELO2 = ['dupla-dinamica-modelo2', 'trio-rotativo-modelo2'];
 
 export const FALHAS_CONHECIDAS = [
   {
@@ -44,14 +43,6 @@ export const FALHAS_CONHECIDAS = [
     frase: 'Falha conhecida (nova, F-013): Modelo 2 misto com menos de 2 homens ou 2 mulheres ativos: a fila trava, '
       + 'mas a mensagem não explica (ex.: "Pessoa adicionada…", "…refeita em duplas", "Não é possível mudar para trios…").',
     reconhece: (v, { depois }) => v.regra === 33 && modelo2MistoSemGente(depois)
-  },
-  {
-    id: 'modelo2-vencedor-que-sai-volta-sorteado',
-    origem: 'F-013',
-    frase: 'Falha conhecida (nova, F-013): Modelo 2, quando o vencedor tem de sair (opção desligada ou 2 partidas seguidas) '
-      + 'e há menos de dois times preparados: o time que falta é sorteado entre todos os ativos e pode ser de novo o vencedor.',
-    reconhece: (v, { antes }) => v.regra === 23 && TIPOS_MODELO2.includes(antes.plano.configuracao?.tipo)
-      && consultar(antes).fase.fila.length < 2
   },
   {
     id: 'trio-em-duplas-ausente-na-fila',

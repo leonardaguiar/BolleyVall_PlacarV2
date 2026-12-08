@@ -207,7 +207,7 @@ export function conferirMudanca(antes, depois, passo, ctx) {
   }
 
   // 23: permanência do vencedor
-  if (encerrou && semReconstrucao) v.push(...conferirPermanencia(a, d, passo, ctx));
+  if (encerrou && semReconstrucao) v.push(...conferirPermanencia(a, d, passo, ctx, antes));
 
   // 24 e 25: perdedor no fim; nos fixos, entram os primeiros da fila
   if (encerrou && semReconstrucao && !TIPOS_MODELO2.includes(a.tipo) && !(a.dados.rotativo && a.dados.rotativo.modo === 'reservas')) {
@@ -255,25 +255,62 @@ export function proximaPartidaDosFixos(a, W, L) {
 
 // regra 23: o vencedor fica no máximo 2 partidas seguidas (opção ligada) ou sai sempre (opção desligada,
 // ou trio rotativo com exatamente 6 ativos). Só pode voltar logo em seguida se não houver outra opção.
-function conferirPermanencia(a, d, passo, ctx) {
+// No Modelo 2 a conferência é por pessoa (F-018): ver conferirPessoasDoVencedorModelo2.
+function conferirPermanencia(a, d, passo, ctx, antes) {
   const W = passo.idVencedor;
   const seisAtivos = (a.tipo === 'trio-rotativo' || a.tipo === 'trio-rotativo-modelo2') && a.ativos.length === 6;
   const podeFicar = a.vencedorPermanece && !seisAtivos && (ctx.sequencias.get(W) || 1) < 2;
-  if (!d.quadra.includes(W) || podeFicar) return [];
-  if (!haviaOutraOpcao(a, W, passo)) return [];
+  if (podeFicar) return [];
   const motivo = !a.vencedorPermanece ? 'opção "Vencedor permanece" desligada' : seisAtivos ? 'trio rotativo com 6 ativos' : 'já tinha jogado 2 seguidas';
+  if (TIPOS_MODELO2.includes(a.tipo)) return conferirPessoasDoVencedorModelo2(a, d, W, motivo, antes);
+  if (!d.quadra.includes(W)) return [];
+  if (!haviaOutraOpcao(a, W, passo)) return [];
   return [violacao(23, 'vencedor (time ' + W + ') fora da partida seguinte: ' + motivo, 'continuou em quadra: ' + d.quadra.join(' x '))];
+}
+
+// F-018: no Modelo 2, quando o vencedor tem de sair, a partida seguinte não tem nenhuma pessoa dele se havia
+// 2 times de gente fora dele; senão, tem só o mínimo necessário, e a formação vencedora não volta.
+// "Pessoa do vencedor" = time vencedor com os donos de volta às vagas (F-002); o substituto que venceu fica livre.
+// Com limite de homens no trio, o mínimo pode ser maior: só confere o caso "nenhuma pessoa", e só quando havia
+// trios dentro do limite sem o vencedor.
+function conferirPessoasDoVencedorModelo2(a, d, W, motivo, antes) {
+  const k = a.plano.tamanho;
+  const vencedor = timesComDonos(antes)[W] || [];
+  const doVencedor = new Set(vencedor.map(chavePessoa));
+  const fora = a.ativos.filter(p => !doVencedor.has(chavePessoa(p.n)));
+  const voltaram = d.quadra.flatMap(id => d.times[id] || []).filter(n => doVencedor.has(chavePessoa(n)));
+  const esperado = texto => texto + ' (vencedor ' + vencedor.join(' + ') + '; ' + motivo + ')';
+  const obtido = 'partida seguinte: ' + d.quadra.map(id => (d.times[id] || []).join(' + ')).join(' x ');
+  const cap = k === 3 ? (a.fase.modelo2?.cap || null) : null;
+
+  if (cap) {
+    if (!voltaram.length || !semVencedorDentroDoLimite(a, fora, cap)) return [];
+    return [violacao(23, esperado('nenhuma pessoa do vencedor na partida seguinte'), obtido)];
+  }
+  const minimo = Math.max(0, 2 * k - fora.length);
+  if (voltaram.length > minimo) return [violacao(23, esperado('no máximo ' + minimo + ' pessoa(s) do vencedor na partida seguinte'), obtido)];
+  if (d.quadra.some(id => assinatura(d.times[id] || []) === assinatura(vencedor))) {
+    return [violacao(23, esperado('formação vencedora fora da partida seguinte'), obtido)];
+  }
+  return [];
+}
+
+// havia os times que faltam (além dos preparados), dentro do limite de homens, só com gente fora do vencedor?
+function semVencedorDentroDoLimite(a, fora, cap) {
+  const preparados = a.fase.fila.slice(0, 2).map(i => i.id);
+  if (preparados.length >= 2) return true;
+  const reservados = new Set(preparados.flatMap(id => a.times[id] || []).map(chavePessoa));
+  const livres = fora.filter(p => !reservados.has(chavePessoa(p.n)));
+  const trios = combinacoes(livres, 3).filter(t => dentroDoLimite(t, cap)).map(t => t.map(p => p.n));
+  if (preparados.length === 1) return trios.length > 0;
+  return trios.some((t, i) => trios.slice(i + 1).some(u => !compartilhaPessoa(t, u)));
 }
 
 // havia outro jeito de montar a partida seguinte sem o vencedor?
 function haviaOutraOpcao(a, W, passo) {
   const L = a.quadra[0] === W ? a.quadra[1] : a.quadra[0];
   if (TIPOS_FIXOS.includes(a.tipo)) return a.fase.fila.length >= 1;
-  if (TIPOS_MODELO2.includes(a.tipo)) {
-    const k = a.plano.tamanho;
-    const doVencedor = new Set((a.times[W] || []).map(chavePessoa));
-    return a.ativos.filter(p => !doVencedor.has(chavePessoa(p.n))).length >= 2 * k;
-  }
+  // (Modelo 2: conferido por pessoa em conferirPessoasDoVencedorModelo2)
   if (a.dados.rotativo && a.dados.rotativo.modo === 'reservas') return true;   // trios novos têm id novo
   // Modelo 1 por parceria: algum par sem pessoa em comum entre a fila e o perdedor, sem o vencedor
   const candidatos = [...a.fase.fila.map(i => i.id), L].filter(id => id !== W);
@@ -291,10 +328,18 @@ export function atualizarSequencias(ctx, antes, depois, passo) {
   const nova = new Map();
   d.quadra.forEach(id => {
     const estavaEmQuadra = a && a.quadra.includes(id) && antes.estado.faseAtual === depois.estado.faseAtual;
-    const ficouComoVencedor = estavaEmQuadra && passo.idVencedor === id && passo.encerrou && (ctx.sequencias.get(id) || 1) < 2
-      && a.vencedorPermanece;
+    // encerramento que trava a fila (ex.: menos de 4 ativos): o app não monta a partida seguinte nem conta a
+    // vitória na sequência; a contagem fica como estava (F-018, conferência por pessoa no Modelo 2)
+    const encerrouETravou = passo.encerrou && d.fase.bloqueada;
+    // quadra redesenhada sem encerramento (ex.: pessoa reativada ou incluída depois de a fila travar): o app monta
+    // uma partida nova e a contagem do time volta a 1, mesmo que a mesma formação seja sorteada
+    const redesenhada = a && !passo.encerrou && (d.fase.revisaoJogo || 0) !== (a.fase.revisaoJogo || 0)
+      && Number(d.fase.sequencia?.[id]) === 1;
+    if (redesenhada) { nova.set(id, 1); return; }
+    const ficouComoVencedor = estavaEmQuadra && passo.idVencedor === id && passo.encerrou && !encerrouETravou
+      && (ctx.sequencias.get(id) || 1) < 2 && a.vencedorPermanece;
     if (ficouComoVencedor) nova.set(id, (ctx.sequencias.get(id) || 1) + 1);
-    else if (estavaEmQuadra && !passo.encerrou && !(passo.tipo === 'cancelar' && !passo.recusado)) nova.set(id, ctx.sequencias.get(id) || 1);
+    else if (estavaEmQuadra && (!passo.encerrou || encerrouETravou) && !(passo.tipo === 'cancelar' && !passo.recusado)) nova.set(id, ctx.sequencias.get(id) || 1);
     else nova.set(id, 1);
   });
   ctx.sequencias = nova;

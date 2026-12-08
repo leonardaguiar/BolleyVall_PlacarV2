@@ -15,6 +15,9 @@
 //    5. parceiro que jogou menos partidas
 //    6. evitar formar de novo uma dupla que já venceu
 //    7. desempate: maior espera do parceiro; depois sorteio
+//
+// completarSemVencedor (F-018) vale para duplas e trios do Modelo 2: quando o vencedor tem de sair,
+// monta os times que faltam sem as pessoas dele (ou com o mínimo delas, se não houver gente).
 (function (raiz, fabrica) {
   const modulo = fabrica();
   if (typeof module === 'object' && module.exports) module.exports = modulo;
@@ -90,6 +93,12 @@
       if (!lista.length) return null;
     }
 
+    // F-018: duplas proibidas (ex.: a dupla vencedora que tem de sair)
+    if (regras.proibidas.size) {
+      lista = lista.filter(p => !regras.proibidas.has(chaveDupla([primeira, p])));
+      if (!lista.length) return null;
+    }
+
     // 2. dupla inédita
     lista = filtrarSePossivel(lista, p => !regras.usadas.has(chaveDupla([primeira, p])));
 
@@ -122,6 +131,7 @@
   //   usadas       duplas já formadas (chaves "a|b")
   //   vencedoras   duplas que já venceram (chaves "a|b")
   //   misto        true/false
+  //   proibidas    duplas que não podem ser formadas (chaves "a|b"; opcional)
   //   adversario   nomes da dupla adversária, se já conhecida
   // Devolve uma lista de duplas ([pessoa, pessoa]). Pode devolver menos que "quantas":
   // nesse caso o app espera o resultado da partida para montar o restante.
@@ -135,6 +145,7 @@
       misto: !!opcoes.misto,
       usadas: comoConjunto(opcoes.usadas),
       vencedoras: comoConjunto(opcoes.vencedoras),
+      proibidas: comoConjunto(opcoes.proibidas),
       estatisticas,
       nivel
     };
@@ -253,8 +264,86 @@
     return melhor || inicio.slice();
   }
 
+  // ---------- F-018: vencedor que tem de sair (duplas e trios do Modelo 2) ----------
+
+  function combinacoesDe(lista, tamanho) {
+    const saida = [];
+    (function visitar(inicio, atual) {
+      if (atual.length === tamanho) { saida.push(atual.slice()); return; }
+      for (let i = inicio; i < lista.length; i++) { atual.push(lista[i]); visitar(i + 1, atual); atual.pop(); }
+    })(0, []);
+    return saida;
+  }
+
+  // Monta os "quantas" times que faltam para a partida seguinte quando o vencedor tem de sair.
+  // opcoes:
+  //   livres      [{ n, g }] ativos fora dos times preparados que entram
+  //   vencedores  nomes do time vencedor (com os donos de volta às vagas, F-002)
+  //   quantas     1 ou 2;  tamanho  2 ou 3;  misto  true/false
+  //   prioridade  pessoa -> número (maior = entra antes)
+  //   escolher    (pessoas, quantas, { misto, proibidas }) -> times (pode devolver menos)
+  // Ordem das tentativas:
+  //   1. só com quem não é do vencedor;
+  //   2. com o mínimo de pessoas do vencedor (as de maior prioridade primeiro), sem refazer a formação
+  //      vencedora nem, quando todos jogam, o confronto que acabou de terminar;
+  //   3. sem alternativa, entre todos os livres (a formação vencedora pode voltar).
+  // Misto: cada tentativa tenta primeiro com misto; sem misto só quando o misto é possível com todos os
+  // livres (assim o misto só é deixado de lado para manter o vencedor fora; senão a fila trava como antes).
+  // Devolve os times escolhidos, ou [] (quem chama decide o que fazer).
+  function completarSemVencedor(opcoes) {
+    const { livres, quantas, tamanho, escolher } = opcoes;
+    const chavesVencedor = new Set((opcoes.vencedores || []).map(nomeDe).map(chavePessoa));
+    const ehDoVencedor = pessoa => chavesVencedor.has(chavePessoa(pessoa.n));
+    const semVencedor = livres.filter(p => !ehDoVencedor(p));
+    const doVencedor = embaralhar(livres.filter(ehDoVencedor))   // empate na prioridade: sorteio
+      .sort((a, b) => opcoes.prioridade(b) - opcoes.prioridade(a));
+    const precisa = quantas * tamanho;
+
+    let modos = [false];
+    if (opcoes.misto) {
+      const mistoPossivel = escolher(livres, quantas, { misto: true, proibidas: null }).length >= quantas;
+      modos = mistoPossivel ? [true, false] : [true];
+    }
+
+    // primeira lista de pessoas (e modo de misto) que rende "quantas" times
+    const tentar = (listas, proibidasDe) => {
+      for (const misto of modos) {
+        for (const pessoas of listas) {
+          const times = escolher(pessoas, quantas, { misto, proibidas: proibidasDe(pessoas) });
+          if (times.length >= quantas) return times.slice(0, quantas);
+        }
+      }
+      return null;
+    };
+    const semProibidas = () => null;
+
+    // 1. ninguém do vencedor
+    if (semVencedor.length >= precisa) {
+      const times = tentar([semVencedor], semProibidas);
+      if (times) return times;
+    }
+
+    // 2. o mínimo de pessoas do vencedor
+    const formacaoVencedora = chaveDupla(opcoes.vencedores || []);
+    const proibidas = pessoas => {
+      const chaves = new Set([formacaoVencedora]);
+      // todos jogam: o outro time seria quem enfrentou o vencedor (o mesmo confronto)
+      if (quantas === 2 && pessoas.length === precisa) chaves.add(chaveDupla(pessoas.filter(p => !ehDoVencedor(p))));
+      return chaves;
+    };
+    for (let m = Math.max(1, precisa - semVencedor.length); m <= doVencedor.length; m++) {
+      const listas = combinacoesDe(doVencedor, m).map(grupo => semVencedor.concat(grupo));
+      const times = tentar(listas, proibidas);
+      if (times) return times;
+    }
+
+    // 3. sem alternativa
+    return tentar([livres], semProibidas) || [];
+  }
+
   return {
     NIVEL_PADRAO,
+    completarSemVencedor,
     chavePessoa,
     chaveDupla,
     nivelValido,
