@@ -90,6 +90,7 @@ export class Janela {
 //   semente: semente do Math.random da janela
 //   hash: trecho depois do "#" (link de compartilhamento); pode começar com "?" para levar também a busca
 //   fetch: (endereco, init, janela) => resposta; substitui a rede proibida (F-023, sala do organizador)
+//   preparar: (win) => void; chamado antes dos scripts do app (F-024: sessionStorage, navigator.onLine)
 export async function abrirJanela(opcoes = {}) {
   const pagina = opcoes.pagina || 'sortear';
   const config = PAGINAS[pagina];
@@ -147,6 +148,8 @@ export async function abrirJanela(opcoes = {}) {
   win.Response = Response;
   if (!win.TextEncoder) win.TextEncoder = TextEncoder;
   if (!win.TextDecoder) win.TextDecoder = TextDecoder;
+
+  if (opcoes.preparar) opcoes.preparar(win);
 
   aparelho.janelas.add(janela);
   janela.rejeicoesAntes = rejeicoesNaoTratadas.length;

@@ -836,16 +836,23 @@
     $('sharedOrganizerStatus').textContent = detail ? status + ' · ' + detail : status;
     setSharedControlsEnabled(owns);
   }
-  // ---------- F-023: ação do placar da sala ainda não enviada ----------
+  // ---------- F-023/F-024: ação do placar da sala ainda não enviada ----------
   // O placar da sala guarda as ações ainda não enviadas no IndexedDB deste navegador
-  // (lib/client/shared-session-storage.js: mesmo banco, mesma versão, mesma store). Aqui só lemos.
-  // Com ação pendente, o Sortear mostra o estado do placar, bloqueia as ações e não envia nada:
-  // quem envia é o placar.
+  // (lib/client/shared-session-storage.js: mesmo banco, mesma versão, mesma store).
+  // Com ação pendente, o Sortear mostra o estado do placar com as ações bloqueadas (F-023) e
+  // resolve a pendência sozinho (F-024): envia a fila do placar ou a descarta em no máximo 5 s com conexão.
   const BANCO_DO_PLACAR = 'bolleyvall-shared-session-v1';
   const STORE_DO_PLACAR = 'rooms';
-  const AVISO_PENDENCIA_DO_PLACAR = 'A última ação do placar ainda não foi enviada à sala · '
-    + 'volte ao placar para enviá-la. Até lá, as ações daqui ficam bloqueadas.';
+  const AVISO_PENDENCIA_DO_PLACAR = 'Enviando a última ação do placar à sala… Os botões voltam em instantes.';
+  const AVISO_DESCARTE = 'A última ação do placar não pôde ser registrada na sala e foi descartada. '
+    + 'A tela mostra o estado atual da sala; confira e refaça, se preciso.';
+  const PRAZO_PENDENCIA_MS = 5000;          // tempo máximo da pendência com conexão
+  const INTERVALO_NOVA_TENTATIVA_MS = 1000; // entre tentativas depois de erro do servidor
   let pendenciaDoPlacar = null;   // { chave, plan, state } que está na tela, ou null
+  let resolvendoPendencia = false;
+  let avisoDescarte = '';         // aviso de descarte, até a próxima ação da pessoa
+  let ultimaSalaLida = null;      // última sala recebida do servidor
+  const comandosResolvidos = new Set();   // commandId já enviados ou descartados por esta tela
 
   function lerRegistroDoPlacar(id){
     return new Promise(resolve => {
@@ -867,14 +874,148 @@
       };
     });
   }
+  // F-024: apaga a fila do placar no IndexedDB, só se ela ainda começar pelo mesmo comando
+  // (assim não apaga uma fila nova gravada por outra aba). Grava também o último estado da sala.
+  function limparFilaDoPlacar(id, primeiroCommandId, sala){
+    return new Promise(resolve => {
+      if (typeof indexedDB === 'undefined' || !indexedDB) return resolve(false);
+      let pedido;
+      try { pedido = indexedDB.open(BANCO_DO_PLACAR, 1); } catch { return resolve(false); }
+      pedido.onupgradeneeded = () => {
+        const banco = pedido.result;
+        if (!banco.objectStoreNames.contains(STORE_DO_PLACAR)) banco.createObjectStore(STORE_DO_PLACAR, { keyPath: 'id' });
+      };
+      pedido.onerror = () => resolve(false);
+      pedido.onsuccess = () => {
+        const banco = pedido.result;
+        try {
+          const transacao = banco.transaction(STORE_DO_PLACAR, 'readwrite');
+          const store = transacao.objectStore(STORE_DO_PLACAR);
+          const leitura = store.get(id);
+          leitura.onsuccess = () => {
+            const anterior = leitura.result;
+            if (!anterior || !Array.isArray(anterior.queue) || anterior.queue[0]?.commandId !== primeiroCommandId) return;
+            store.put({ ...anterior, queue: [], session: sala || anterior.session, updatedAt: Date.now() });
+          };
+          transacao.oncomplete = () => { banco.close(); resolve(true); };
+          transacao.onerror = () => { banco.close(); resolve(false); };
+          transacao.onabort = () => { banco.close(); resolve(false); };
+        } catch { banco.close(); resolve(false); }
+      };
+    });
+  }
   // a fila do placar só vale enquanto este aparelho tem o controle (sem ele, o placar a descarta)
   async function lerPendenciaDoPlacar(session){
     if (typeof indexedDB === 'undefined' || !indexedDB) return null;
     if (session.status !== 'active' || !session.control?.ownedByThisDevice) return null;
-    const registro = await lerRegistroDoPlacar(sharedOrganizerContext.id);
+    const id = sharedOrganizerContext.id;
+    const registro = await lerRegistroDoPlacar(id);
     const temFila = registro && Array.isArray(registro.queue) && registro.queue.length > 0;
-    if (!temFila || !registro.session?.plan || !registro.session?.state) return null;
-    return { plan: registro.session.plan, state: registro.session.state };
+    if (!temFila) return null;
+    // F-024: comandos que esta tela já resolveu não voltam a travar (ex.: gravação no IndexedDB falhou)
+    const queue = registro.queue.filter(comando => !comandosResolvidos.has(comando?.commandId));
+    if (!queue.length) return null;
+    // F-024: fila de outra aba ou de uma visita anterior (ou sem dono): descartada sem enviar
+    if (registro.ownerDeviceId !== deviceIdFor(id)) {
+      queue.forEach(comando => comandosResolvidos.add(comando?.commandId));
+      avisoDescarte = AVISO_DESCARTE;
+      await limparFilaDoPlacar(id, registro.queue[0]?.commandId, ultimaSalaLida);
+      return null;
+    }
+    if (!registro.session?.plan || !registro.session?.state) return null;
+    return {
+      plan: registro.session.plan, state: registro.session.state,
+      queue, revision: Number(registro.session.revision)
+    };
+  }
+
+  // ---------- F-024: o Sortear resolve a pendência do placar ----------
+  const esperar = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const agoraMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+  // prazo que só conta com conexão (navigator.onLine)
+  function criarPrazo(totalMs){
+    let gasto = 0, ultimo = agoraMs();
+    const atualizar = () => {
+      const agora = agoraMs();
+      if (navigator.onLine) gasto += agora - ultimo;
+      ultimo = agora;
+    };
+    return {
+      restante(){ atualizar(); return Math.max(0, totalMs - gasto); },
+      reiniciar(){ gasto = 0; ultimo = agoraMs(); }
+    };
+  }
+
+  // envia um comando da fila do placar, com o mesmo commandId; o tempo máximo é o que resta do prazo.
+  // Promise.race além do AbortController: a rede dos testes ignora o signal.
+  async function enviarComandoDoPlacar(comando, revisao, tempoMaximo){
+    const controle = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    let temporizador;
+    const esgotado = new Promise(resolve => {
+      temporizador = setTimeout(() => { controle?.abort(); resolve(null); }, tempoMaximo);
+    });
+    const envio = (async () => {
+      const response = await fetch(`/api/sessions/${sharedOrganizerContext.id}/commands`, {
+        method: 'POST', headers: sharedHeaders(sharedOrganizerContext, true),
+        body: JSON.stringify({ expectedRevision: revisao, commandId: comando.commandId, type: comando.type, data: comando.data }),
+        cache: 'no-store', ...(controle ? { signal: controle.signal } : {})
+      });
+      const data = await response.json().catch(() => ({}));
+      return { status: response.status, ok: response.ok, data };
+    })().catch(() => null);
+    try { return await Promise.race([envio, esgotado]); }
+    finally { clearTimeout(temporizador); }
+  }
+
+  // envia a fila em ordem (revisão-base do registro; depois de cada envio, a revisão devolvida).
+  // Devolve 'enviada' ou 'descartada'. Nunca fica esperando para sempre.
+  async function enviarOuDescartarFila(pendencia){
+    const prazo = criarPrazo(PRAZO_PENDENCIA_MS);
+    let revisao = pendencia.revision;
+    let indice = 0;
+    // o placar (em outra aba) pode ter enviado a fila nesse meio-tempo
+    const resolvidaPorOutraTela = async () => {
+      const registro = await lerRegistroDoPlacar(sharedOrganizerContext.id);
+      return !registro || !Array.isArray(registro.queue)
+        || !registro.queue.some(comando => comando?.commandId === pendencia.queue[indice]?.commandId);
+    };
+    while (indice < pendencia.queue.length) {
+      if (!navigator.onLine) {   // sem conexão o prazo não conta
+        prazo.restante();        // marca o tempo parado como não contado
+        await esperar(250);
+        continue;
+      }
+      const resta = prazo.restante();
+      if (resta <= 0) return await resolvidaPorOutraTela() ? 'enviada' : 'descartada';
+      const resposta = await enviarComandoDoPlacar(pendencia.queue[indice], revisao, resta);
+      if (resposta?.ok) {
+        revisao = Number(resposta.data.revision);
+        indice++;
+        prazo.reiniciar();   // houve progresso: o prazo é por ação
+        continue;
+      }
+      if (resposta && resposta.status >= 400 && resposta.status < 500) return 'descartada';   // recusa definitiva
+      // erro do servidor, resposta sem JSON, falha de rede ou tempo esgotado: tenta de novo até o prazo
+      const espera = Math.min(INTERVALO_NOVA_TENTATIVA_MS, prazo.restante());
+      if (espera > 0) await esperar(espera);
+    }
+    return 'enviada';
+  }
+
+  async function resolverPendenciaDoPlacar(pendencia){
+    if (resolvendoPendencia) return;
+    resolvendoPendencia = true;
+    try {
+      const desfecho = await enviarOuDescartarFila(pendencia);
+      pendencia.queue.forEach(comando => comandosResolvidos.add(comando?.commandId));
+      if (desfecho === 'descartada') avisoDescarte = AVISO_DESCARTE;
+      await limparFilaDoPlacar(sharedOrganizerContext.id, pendencia.queue[0]?.commandId, ultimaSalaLida);
+    } finally {
+      resolvendoPendencia = false;
+    }
+    // mostra o estado da sala e libera os botões (se uma consulta já estiver em andamento, ela faz isso)
+    await carregarSalaOrganizador({ aplicar: true });
   }
   function bloquearPelaPendencia(){
     setSharedControlsEnabled(false);
@@ -902,9 +1043,11 @@
       const session = await response.json();
       if (!response.ok) throw new Error(session.error || 'Não foi possível carregar a sala.');
       if (session.role !== 'organizer') throw new Error('Este link não tem acesso de organizador.');
+      ultimaSalaLida = session;
       const pendencia = await lerPendenciaDoPlacar(session);
       if (pendencia) {
         mostrarPendenciaDoPlacar(session, pendencia);
+        void resolverPendenciaDoPlacar(pendencia);   // F-024: envia ou descarta, sem depender do placar
         return session;
       }
       if (pendenciaDoPlacar) {
@@ -917,7 +1060,7 @@
         sharedRevision = Number(session.revision);
         Fila.atualizarSnapshotCompartilhado(session.plan, session.state);
       }
-      atualizarStatusOrganizador(session);
+      atualizarStatusOrganizador(session, avisoDescarte);
       return session;
     } catch (error) {
       $('sharedOrganizerStatus').textContent = error.message === 'Acesso inválido ou expirado.'
@@ -981,6 +1124,7 @@
       bloquearPelaPendencia();
       return;
     }
+    avisoDescarte = '';   // F-024: a próxima ação da pessoa apaga o aviso de descarte
     sharedPendingSnapshots.push(snapshot);
     void enviarSnapshotOrganizador();
   });
@@ -1032,7 +1176,7 @@
     $('trackerParticipants').hidden = false;
     $('sharedOrganizerNote').hidden = false;
     if (pendenciaDoPlacar) bloquearPelaPendencia();
-    else atualizarStatusOrganizador(session);
+    else atualizarStatusOrganizador(session, avisoDescarte);
     sharedViewerPoll = setInterval(async () => {
       await carregarSalaOrganizador();
       if (sharedPendingSnapshots.length) void enviarSnapshotOrganizador();
@@ -1082,7 +1226,8 @@
 
   $('finishCompetition').addEventListener('click', async ()=>{
     if (!sharedOrganizerContext) return;
-    if (pendenciaDoPlacar) { alert(AVISO_PENDENCIA_DO_PLACAR); return; }   // F-023: nada é enviado daqui
+    if (pendenciaDoPlacar) { alert(AVISO_PENDENCIA_DO_PLACAR); return; }   // F-023: espera a pendência terminar
+    avisoDescarte = '';   // F-024: ação da pessoa apaga o aviso de descarte
     const session = { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token };
     if (!confirm('Encerrar esta competição? Se o controle tiver expirado, será recuperado pelo organizador. A sala continuará acessível pelos links atuais somente para visualização.')) return;
     const button = $('finishCompetition');

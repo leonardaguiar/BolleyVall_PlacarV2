@@ -13,18 +13,25 @@ const LEAVE_RELEASE_TIMEOUT_MS = 3000;
 // F-023: tempo máximo esperando o envio da última ação antes de abrir o Sortear
 const DRAW_PAGE_FLUSH_TIMEOUT_MS = 3000;
 const UNSENT_ACTION_MESSAGE = 'A última ação ainda não foi enviada à sala. Ela será enviada sozinha quando a conexão voltar; depois disso, o Sortear pode ser aberto.';
+// F-024: com conexão, uma ação não enviada dura no máximo 5 s; depois é descartada com este aviso
+const PENDING_SEND_TIMEOUT_MS = 5000;
+const DISCARDED_ACTION_MESSAGE = 'A última ação do placar não pôde ser registrada na sala e foi descartada. A tela mostra o estado atual da sala; confira e refaça, se preciso.';
 
-async function fetchJsonWithTimeout(url, options, requestsRef) {
+// timeoutMs: tempo máximo da requisição; controllerRef: recebe o AbortController (para cancelar de fora)
+async function fetchJsonWithTimeout(url, options, requestsRef, { timeoutMs = NETWORK_TIMEOUT_MS, controllerRef } = {}) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), NETWORK_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   requestsRef.current.add(controller);
+  if (controllerRef) controllerRef.current = controller;
   try {
     const response = await fetch(url, { ...options, signal: controller.signal });
-    const data = await response.json();
+    // F-024: página de erro sem JSON (ex.: 502/504 da plataforma) não é "sem rede": o status HTTP decide
+    const data = await response.json().catch(() => ({}));
     return { response, data };
   } finally {
     clearTimeout(timeout);
     requestsRef.current.delete(controller);
+    if (controllerRef?.current === controller) controllerRef.current = null;
   }
 }
 
@@ -850,7 +857,16 @@ export default function SharedSessionPage() {
   const flushingRef = useRef(false);
   const remoteRevisionRef = useRef(0);
   const persistenceRef = useRef(Promise.resolve(true));
-  const rejectQueueOnRefreshRef = useRef(false);
+  // F-024: último estado lido do servidor (mostrado quando a fila é descartada)
+  const lastRemoteRef = useRef(null);
+  // F-024: muda a cada descarte; uma resposta atrasada de uma fila já descartada é ignorada
+  const queueEpochRef = useRef(0);
+  // F-024: envio de comando em andamento (cancelado no descarte)
+  const commandRequestRef = useRef(null);
+  // F-024: relógio da pendência (5 s com conexão; para enquanto não há conexão)
+  const pendingElapsedRef = useRef(0);
+  const pendingResumedAtRef = useRef(null);
+  const pendingTimerRef = useRef(null);
   // F-023: token e aparelho também em refs. O poll, o "online" e a reconciliação chamam
   // flushQueuedCommands pela closure do primeiro render, em que o estado ainda era ''.
   const accessTokenRef = useRef('');
@@ -861,42 +877,98 @@ export default function SharedSessionPage() {
     setConnection(status);
   }, []);
 
+  // grava o estado e a fila no IndexedDB, com o dono da fila (F-024: a aba que a montou)
   function persistLocalState(nextSession = sessionRef.current, nextQueue = queueRef.current) {
-    const pending = persistenceRef.current.then(() => updateSharedSession(id, { session: nextSession, queue: nextQueue }))
+    const update = { queue: nextQueue, ownerDeviceId: deviceIdRef.current };
+    if (nextSession) update.session = nextSession;
+    const pending = persistenceRef.current.then(() => updateSharedSession(id, update))
       .then(() => true, () => false);
     persistenceRef.current = pending;
     return pending;
   }
 
+  // devolve true se mostrou e gravou o estado recebido
   function acceptRemoteSession(next) {
-    if (Number(next.revision) < Number(remoteRevisionRef.current)) return;
+    if (Number(next.revision) < Number(remoteRevisionRef.current)) return false;
     remoteRevisionRef.current = next.revision;
     const current = sessionRef.current;
-    if (current && current.revision === next.revision && JSON.stringify(current) === JSON.stringify(next)) return;
+    if (current && current.revision === next.revision && JSON.stringify(current) === JSON.stringify(next)) return false;
     sessionRef.current = next;
     setSession(next);
     persistLocalState(next);
+    return true;
+  }
+
+  // ---------- F-024: relógio da pendência ----------
+  // Conta só com conexão. Reinicia a cada envio bem-sucedido (o prazo é por ação).
+  function startPendingClock() {
+    if (!queueRef.current.length || !navigator.onLine || pendingResumedAtRef.current !== null) return;
+    pendingResumedAtRef.current = Date.now();
+    const remaining = Math.max(0, PENDING_SEND_TIMEOUT_MS - pendingElapsedRef.current);
+    pendingTimerRef.current = setTimeout(expirePending, remaining);
+  }
+
+  function pausePendingClock() {
+    if (pendingResumedAtRef.current !== null) {
+      pendingElapsedRef.current += Date.now() - pendingResumedAtRef.current;
+      pendingResumedAtRef.current = null;
+    }
+    clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = null;
+  }
+
+  function resetPendingClock() {
+    clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = null;
+    pendingResumedAtRef.current = null;
+    pendingElapsedRef.current = 0;
+  }
+
+  function pendingTimeLeft() {
+    const running = pendingResumedAtRef.current !== null ? Date.now() - pendingResumedAtRef.current : 0;
+    return Math.max(0, PENDING_SEND_TIMEOUT_MS - pendingElapsedRef.current - running);
+  }
+
+  function expirePending() {
+    pendingTimerRef.current = null;
+    if (!queueRef.current.length) { resetPendingClock(); return; }
+    if (!navigator.onLine) { pausePendingClock(); return; }
+    discardQueue();
+  }
+
+  // F-024: descarte único da fila. Sempre grava a fila vazia (mesmo sem mudança de estado),
+  // mostra o último estado da sala e avisa a pessoa.
+  function discardQueue() {
+    const hadQueue = queueRef.current.length > 0;
+    queueRef.current = [];
+    resetPendingClock();
+    queueEpochRef.current += 1;
+    commandRequestRef.current?.abort();
+    const remote = lastRemoteRef.current;
+    if (remote) {
+      sessionRef.current = remote;
+      setSession(remote);
+      remoteRevisionRef.current = remote.revision;
+    }
+    persistLocalState(sessionRef.current, []);
+    if (hadQueue) setControlMessage(DISCARDED_ACTION_MESSAGE);
+    void loadSessionRef.current?.();
   }
 
   function reconcileRemoteSession(remote) {
-    if (rejectQueueOnRefreshRef.current) {
-      rejectQueueOnRefreshRef.current = false;
-      queueRef.current = [];
-      acceptRemoteSession(remote);
-      return;
-    }
+    lastRemoteRef.current = remote;
     if (!queueRef.current.length) {
       acceptRemoteSession(remote);
       return;
     }
     if (!remote.control?.ownedByThisDevice || !['organizer', 'operator'].includes(remote.role) || remote.status !== 'active') {
-      queueRef.current = [];
-      acceptRemoteSession(remote);
+      discardQueue();
       return;
     }
-    remoteRevisionRef.current = remote.revision;
+    // F-024: mantém a revisão-base (a da sala quando a ação foi feita). Se a sala mudou no meio,
+    // o servidor recusa com 409 e a ação é descartada, em vez de sobrescrever o que mudou.
     const local = sessionRef.current;
-    const merged = { ...remote, plan: local?.plan || remote.plan, state: local?.state || remote.state };
+    const merged = { ...remote, revision: remoteRevisionRef.current, plan: local?.plan || remote.plan, state: local?.state || remote.state };
     sessionRef.current = merged;
     setSession(merged);
     persistLocalState(merged);
@@ -909,9 +981,13 @@ export default function SharedSessionPage() {
     if (flushingRef.current || !queueRef.current.length || !token || !device
         || connectionRef.current !== 'connected' || !navigator.onLine) return;
     flushingRef.current = true;
+    startPendingClock();
     try {
       while (queueRef.current.length && connectionRef.current === 'connected' && navigator.onLine) {
-        if (!await persistenceRef.current) return;
+        const epoch = queueEpochRef.current;
+        // mantém a ordem das gravações, mas uma falha no IndexedDB não impede o envio (F-024)
+        await persistenceRef.current;
+        if (epoch !== queueEpochRef.current || !queueRef.current.length) return;
         const command = queueRef.current[0];
         const sentRevision = remoteRevisionRef.current;
         let response, result;
@@ -921,32 +997,34 @@ export default function SharedSessionPage() {
             headers: { Authorization: `Bearer ${token}`, 'X-Device-Id': device, 'Content-Type': 'application/json' },
             body: JSON.stringify({ expectedRevision: sentRevision, commandId: command.commandId, type: command.type, data: command.data }),
             cache: 'no-store'
-          }, requestsRef));
+          }, requestsRef, {
+            // não passa do prazo da pendência
+            timeoutMs: Math.max(250, Math.min(NETWORK_TIMEOUT_MS, pendingTimeLeft())),
+            controllerRef: commandRequestRef
+          }));
         } catch {
+          if (epoch !== queueEpochRef.current) return;
           updateConnection(navigator.onLine ? 'reconnecting' : 'offline');
           return;
         }
+        if (epoch !== queueEpochRef.current) return;
         if (!response.ok) {
-          if ([401, 403].includes(response.status)) {
-            queueRef.current = [];
-            persistLocalState(sessionRef.current, []);
-            void loadSessionRef.current?.();
-          } else if (response.status >= 400 && response.status < 500) {
-            rejectQueueOnRefreshRef.current = response.status !== 409
-              || !Number.isInteger(result.currentRevision)
-              || result.currentRevision === sentRevision;
-            void loadSessionRef.current?.();
-          } else updateConnection('reconnecting');
+          // F-024: qualquer recusa 4xx é definitiva (inclui 409: a ação foi feita sobre um estado que a sala
+          // já não tem). 5xx: mantém a fila; o relógio da pendência decide o descarte.
+          if (response.status >= 400 && response.status < 500) discardQueue();
+          else updateConnection('reconnecting');
           return;
         }
         remoteRevisionRef.current = result.revision;
         queueRef.current = queueRef.current.slice(1);
+        resetPendingClock();
         if (queueRef.current.length) {
+          startPendingClock();
           const local = { ...sessionRef.current, revision: result.revision, control: sessionRef.current?.control };
           sessionRef.current = local;
           await persistLocalState(local);
-        } else {
-          acceptRemoteSession({ ...sessionRef.current, ...result, control: sessionRef.current?.control });
+        } else if (!acceptRemoteSession({ ...sessionRef.current, ...result, control: sessionRef.current?.control })) {
+          persistLocalState(sessionRef.current, []);
         }
       }
     } finally {
@@ -980,7 +1058,18 @@ export default function SharedSessionPage() {
 
     void readSharedSession(id).then(saved => {
       if (!active || !saved) return;
-      queueRef.current = Array.isArray(saved.queue) ? saved.queue : [];
+      const savedQueue = Array.isArray(saved.queue) ? saved.queue : [];
+      if (savedQueue.length && saved.ownerDeviceId !== localDeviceId) {
+        // F-024: fila deixada por outra aba ou por uma visita anterior (ou gravada antes do dono existir):
+        // descartada sem enviar; a tela segue com o estado da sala
+        persistLocalState(sessionRef.current, []);
+        setControlMessage(DISCARDED_ACTION_MESSAGE);
+        return;
+      }
+      // F-024: sem fila, o estado guardado só serve enquanto a sala ainda não respondeu
+      if (!savedQueue.length && lastRemoteRef.current) return;
+      queueRef.current = savedQueue;
+      startPendingClock();
       if (saved.session) {
         sessionRef.current = saved.session;
         remoteRevisionRef.current = saved.session.revision;
@@ -1017,7 +1106,8 @@ export default function SharedSessionPage() {
         const wasDisconnected = connectionRef.current !== 'connected';
         updateConnection('connected');
         if (wasDisconnected) {
-          setControlMessage('');
+          // F-024: o aviso de descarte fica até a próxima ação da pessoa
+          setControlMessage(message => (message === DISCARDED_ACTION_MESSAGE ? message : ''));
         }
         setLastUpdatedAt(Date.now());
         void flushQueuedCommands();
@@ -1044,11 +1134,13 @@ export default function SharedSessionPage() {
     const interval = setInterval(loadSession, 2000);
     const onOffline = () => {
       updateConnection('offline');
+      pausePendingClock();   // F-024: sem conexão, o prazo da pendência não conta
       controller?.abort();
       requestsRef.current.forEach(request => request.abort());
     };
     const onOnline = () => {
       updateConnection('reconnecting');
+      startPendingClock();
       loadSession();
     };
     window.addEventListener('offline', onOffline);
@@ -1058,6 +1150,7 @@ export default function SharedSessionPage() {
       clearInterval(interval);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
+      clearTimeout(pendingTimerRef.current);
       controller?.abort();
       requestsRef.current.forEach(request => request.abort());
     };
@@ -1237,7 +1330,9 @@ export default function SharedSessionPage() {
       ? { commandId, type: 'snapshot.replace', data: { actionType: type, ...(planChanged ? { plan: projected.plan } : {}), state: projected.state } }
       : { commandId, type, data };
     if (!projected && !['match.correct', 'command.undo'].includes(type)) return;
+    setControlMessage('');   // F-024: nova ação da pessoa apaga o aviso de descarte
     queueRef.current = [...queueRef.current, command];
+    startPendingClock();
     let saved;
     if (projected) {
       projected.revision = remoteRevisionRef.current;
@@ -1247,7 +1342,9 @@ export default function SharedSessionPage() {
     } else {
       saved = persistLocalState(current, queueRef.current);
     }
-    if (await saved && connectionRef.current === 'connected' && navigator.onLine) void flushQueuedCommands();
+    // F-024: envia mesmo se a gravação local falhou (ex.: aparelho sem espaço)
+    await saved;
+    if (connectionRef.current === 'connected' && navigator.onLine) void flushQueuedCommands();
   }
 
   async function finishCompetition() {
@@ -1344,22 +1441,23 @@ export default function SharedSessionPage() {
 
   // F-023: "Sortear time" e "Gerenciar fila…". Com ação do placar ainda não enviada, tenta enviá-la antes
   // de sair da página (a navegação cancelaria o envio). Sem conexão, fica no placar com o aviso.
+  // F-024: "Reconectando…" com internet não prende a pessoa: espera até 3 s e abre o Sortear, que resolve a pendência.
   async function openDrawPage(event) {
     if (!queueRef.current.length) return;
     event.preventDefault();
     const href = event.currentTarget.href;
     const isOnline = () => navigator.onLine && connectionRef.current === 'connected';
-    if (!isOnline()) {
+    if (!navigator.onLine) {
       setControlMessage(UNSENT_ACTION_MESSAGE);
       return;
     }
     setControlMessage('Enviando a última ação…');
     const deadline = Date.now() + DRAW_PAGE_FLUSH_TIMEOUT_MS;
-    while (queueRef.current.length && isOnline() && Date.now() < deadline) {
-      void flushQueuedCommands();
+    while (queueRef.current.length && navigator.onLine && Date.now() < deadline) {
+      if (isOnline()) void flushQueuedCommands();
       await new Promise(resolve => setTimeout(resolve, 100));
     }
-    if (queueRef.current.length && !isOnline()) {
+    if (queueRef.current.length && !navigator.onLine) {
       setControlMessage(UNSENT_ACTION_MESSAGE);
       return;
     }
