@@ -836,6 +836,62 @@
     $('sharedOrganizerStatus').textContent = detail ? status + ' · ' + detail : status;
     setSharedControlsEnabled(owns);
   }
+  // ---------- F-023: ação do placar da sala ainda não enviada ----------
+  // O placar da sala guarda as ações ainda não enviadas no IndexedDB deste navegador
+  // (lib/client/shared-session-storage.js: mesmo banco, mesma versão, mesma store). Aqui só lemos.
+  // Com ação pendente, o Sortear mostra o estado do placar, bloqueia as ações e não envia nada:
+  // quem envia é o placar.
+  const BANCO_DO_PLACAR = 'bolleyvall-shared-session-v1';
+  const STORE_DO_PLACAR = 'rooms';
+  const AVISO_PENDENCIA_DO_PLACAR = 'A última ação do placar ainda não foi enviada à sala · '
+    + 'volte ao placar para enviá-la. Até lá, as ações daqui ficam bloqueadas.';
+  let pendenciaDoPlacar = null;   // { chave, plan, state } que está na tela, ou null
+
+  function lerRegistroDoPlacar(id){
+    return new Promise(resolve => {
+      let pedido;
+      try { pedido = indexedDB.open(BANCO_DO_PLACAR, 1); } catch { return resolve(null); }
+      pedido.onupgradeneeded = () => {
+        // o banco ainda não existia: cria igual ao placar, para não atrapalhar a abertura dele depois
+        const banco = pedido.result;
+        if (!banco.objectStoreNames.contains(STORE_DO_PLACAR)) banco.createObjectStore(STORE_DO_PLACAR, { keyPath: 'id' });
+      };
+      pedido.onerror = () => resolve(null);
+      pedido.onsuccess = () => {
+        const banco = pedido.result;
+        try {
+          const leitura = banco.transaction(STORE_DO_PLACAR, 'readonly').objectStore(STORE_DO_PLACAR).get(id);
+          leitura.onsuccess = () => { banco.close(); resolve(leitura.result || null); };
+          leitura.onerror = () => { banco.close(); resolve(null); };
+        } catch { banco.close(); resolve(null); }
+      };
+    });
+  }
+  // a fila do placar só vale enquanto este aparelho tem o controle (sem ele, o placar a descarta)
+  async function lerPendenciaDoPlacar(session){
+    if (typeof indexedDB === 'undefined' || !indexedDB) return null;
+    if (session.status !== 'active' || !session.control?.ownedByThisDevice) return null;
+    const registro = await lerRegistroDoPlacar(sharedOrganizerContext.id);
+    const temFila = registro && Array.isArray(registro.queue) && registro.queue.length > 0;
+    if (!temFila || !registro.session?.plan || !registro.session?.state) return null;
+    return { plan: registro.session.plan, state: registro.session.state };
+  }
+  function bloquearPelaPendencia(){
+    setSharedControlsEnabled(false);
+    $('sharedOrganizerControl').hidden = true;
+    $('sharedOrganizerStatus').textContent = AVISO_PENDENCIA_DO_PLACAR;
+  }
+  // mostra o estado do placar (só redesenha quando ele muda, para não fechar painéis a cada consulta)
+  function mostrarPendenciaDoPlacar(session, pendencia){
+    sharedControl = session.control || sharedControl;
+    const chave = JSON.stringify([pendencia.plan, pendencia.state]);
+    if (!pendenciaDoPlacar || pendenciaDoPlacar.chave !== chave) {
+      pendenciaDoPlacar = { chave, plan: pendencia.plan, state: pendencia.state };
+      Fila.atualizarSnapshotCompartilhado(pendencia.plan, pendencia.state);
+    }
+    bloquearPelaPendencia();
+  }
+
   async function carregarSalaOrganizador({ aplicar = false } = {}){
     if (!sharedOrganizerContext || sharedViewerRequestActive) return null;
     sharedViewerRequestActive = true;
@@ -846,6 +902,16 @@
       const session = await response.json();
       if (!response.ok) throw new Error(session.error || 'Não foi possível carregar a sala.');
       if (session.role !== 'organizer') throw new Error('Este link não tem acesso de organizador.');
+      const pendencia = await lerPendenciaDoPlacar(session);
+      if (pendencia) {
+        mostrarPendenciaDoPlacar(session, pendencia);
+        return session;
+      }
+      if (pendenciaDoPlacar) {
+        // o placar enviou (ou descartou) a ação: volta a mostrar a sala
+        pendenciaDoPlacar = null;
+        aplicar = true;
+      }
       const changed = Number(session.revision) !== sharedRevision;
       if (aplicar || (changed && !sharedSnapshotSending && sharedPendingSnapshots.length === 0)) {
         sharedRevision = Number(session.revision);
@@ -861,7 +927,8 @@
     } finally { sharedViewerRequestActive = false; }
   }
   async function enviarSnapshotOrganizador(){
-    if (sharedSnapshotSending || !sharedOrganizerContext || !sharedControl?.ownedByThisDevice || !navigator.onLine) return;
+    if (sharedSnapshotSending || !sharedOrganizerContext || !sharedControl?.ownedByThisDevice || !navigator.onLine
+      || pendenciaDoPlacar) return;
     const next = sharedPendingSnapshots[0];
     if (!next) return;
     sharedSnapshotSending = true;
@@ -908,6 +975,12 @@
     if (!sharedOrganizerContext) return;
     const snapshot = event.detail;
     if (!snapshot?.plano || !snapshot?.estado) return;
+    if (pendenciaDoPlacar) {
+      // F-023: com ação do placar pendente, nada é enviado daqui; desfaz na tela o que foi tocado
+      Fila.atualizarSnapshotCompartilhado(pendenciaDoPlacar.plan, pendenciaDoPlacar.state);
+      bloquearPelaPendencia();
+      return;
+    }
     sharedPendingSnapshots.push(snapshot);
     void enviarSnapshotOrganizador();
   });
@@ -952,11 +1025,14 @@
     if (!session) return false;
     sharedRevision = Number(session.revision);
     sharedControl = session.control;
-    Fila.iniciarCompartilhado(session.plan, session.state);
+    // F-023: com ação do placar ainda não enviada, abre com o estado do placar (bloqueado)
+    const inicial = pendenciaDoPlacar || session;
+    Fila.iniciarCompartilhado(inicial.plan, inicial.state);
     $('tracker').hidden = false;
     $('trackerParticipants').hidden = false;
     $('sharedOrganizerNote').hidden = false;
-    atualizarStatusOrganizador(session);
+    if (pendenciaDoPlacar) bloquearPelaPendencia();
+    else atualizarStatusOrganizador(session);
     sharedViewerPoll = setInterval(async () => {
       await carregarSalaOrganizador();
       if (sharedPendingSnapshots.length) void enviarSnapshotOrganizador();
@@ -1006,6 +1082,7 @@
 
   $('finishCompetition').addEventListener('click', async ()=>{
     if (!sharedOrganizerContext) return;
+    if (pendenciaDoPlacar) { alert(AVISO_PENDENCIA_DO_PLACAR); return; }   // F-023: nada é enviado daqui
     const session = { id: sharedOrganizerContext.id, token: sharedOrganizerContext.token };
     if (!confirm('Encerrar esta competição? Se o controle tiver expirado, será recuperado pelo organizador. A sala continuará acessível pelos links atuais somente para visualização.')) return;
     const button = $('finishCompetition');

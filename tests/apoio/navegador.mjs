@@ -88,7 +88,8 @@ export class Janela {
 //   pagina: 'sortear' | 'placar'
 //   aparelho: Aparelho compartilhado (padrão: um novo, sem IndexedDB)
 //   semente: semente do Math.random da janela
-//   hash: trecho depois do "#" (link de compartilhamento)
+//   hash: trecho depois do "#" (link de compartilhamento); pode começar com "?" para levar também a busca
+//   fetch: (endereco, init, janela) => resposta; substitui a rede proibida (F-023, sala do organizador)
 export async function abrirJanela(opcoes = {}) {
   const pagina = opcoes.pagina || 'sortear';
   const config = PAGINAS[pagina];
@@ -128,7 +129,9 @@ export async function abrirJanela(opcoes = {}) {
     configurable: true,
     value: { writeText: async texto => { janela.copiados.push(String(texto)); } }
   });
-  win.fetch = async endereco => {
+  // F-023: um teste pode responder à rede (opcoes.fetch); sem isso, a rede continua proibida
+  if (opcoes.fetch) win.fetch = (endereco, init) => opcoes.fetch(String(endereco), init || {}, janela);
+  else win.fetch = async endereco => {
     const erro = 'Rede proibida nos testes: fetch(' + String(endereco).slice(0, 120) + ')';
     janela.erros.push(erro);
     throw new Error(erro);

@@ -10,6 +10,9 @@ import DuplasModelo2 from '../../../public/duplas-modelo2.js';
 const NETWORK_TIMEOUT_MS = 8000;
 // F-011: tempo máximo esperando o servidor liberar o controle ao sair da sala
 const LEAVE_RELEASE_TIMEOUT_MS = 3000;
+// F-023: tempo máximo esperando o envio da última ação antes de abrir o Sortear
+const DRAW_PAGE_FLUSH_TIMEOUT_MS = 3000;
+const UNSENT_ACTION_MESSAGE = 'A última ação ainda não foi enviada à sala. Ela será enviada sozinha quando a conexão voltar; depois disso, o Sortear pode ser aberto.';
 
 async function fetchJsonWithTimeout(url, options, requestsRef) {
   const controller = new AbortController();
@@ -848,6 +851,10 @@ export default function SharedSessionPage() {
   const remoteRevisionRef = useRef(0);
   const persistenceRef = useRef(Promise.resolve(true));
   const rejectQueueOnRefreshRef = useRef(false);
+  // F-023: token e aparelho também em refs. O poll, o "online" e a reconciliação chamam
+  // flushQueuedCommands pela closure do primeiro render, em que o estado ainda era ''.
+  const accessTokenRef = useRef('');
+  const deviceIdRef = useRef('');
 
   const updateConnection = useCallback(status => {
     connectionRef.current = status;
@@ -897,7 +904,9 @@ export default function SharedSessionPage() {
   }
 
   async function flushQueuedCommands() {
-    if (flushingRef.current || !queueRef.current.length || !accessToken || !deviceId
+    const token = accessTokenRef.current;
+    const device = deviceIdRef.current;
+    if (flushingRef.current || !queueRef.current.length || !token || !device
         || connectionRef.current !== 'connected' || !navigator.onLine) return;
     flushingRef.current = true;
     try {
@@ -909,7 +918,7 @@ export default function SharedSessionPage() {
         try {
           ({ response, data: result } = await fetchJsonWithTimeout(`/api/sessions/${id}/commands`, {
             method: 'POST',
-            headers: { Authorization: `Bearer ${accessToken}`, 'X-Device-Id': deviceId, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${token}`, 'X-Device-Id': device, 'Content-Type': 'application/json' },
             body: JSON.stringify({ expectedRevision: sentRevision, commandId: command.commandId, type: command.type, data: command.data }),
             cache: 'no-store'
           }, requestsRef));
@@ -959,6 +968,8 @@ export default function SharedSessionPage() {
       localDeviceId = createDeviceId();
       sessionStorage.setItem(storageKey, localDeviceId);
     }
+    deviceIdRef.current = localDeviceId;
+    accessTokenRef.current = token;
     setDeviceId(localDeviceId);
     setAccessToken(token);
     let active = true;
@@ -1331,6 +1342,32 @@ export default function SharedSessionPage() {
     });
   }
 
+  // F-023: "Sortear time" e "Gerenciar fila…". Com ação do placar ainda não enviada, tenta enviá-la antes
+  // de sair da página (a navegação cancelaria o envio). Sem conexão, fica no placar com o aviso.
+  async function openDrawPage(event) {
+    if (!queueRef.current.length) return;
+    event.preventDefault();
+    const href = event.currentTarget.href;
+    const isOnline = () => navigator.onLine && connectionRef.current === 'connected';
+    if (!isOnline()) {
+      setControlMessage(UNSENT_ACTION_MESSAGE);
+      return;
+    }
+    setControlMessage('Enviando a última ação…');
+    const deadline = Date.now() + DRAW_PAGE_FLUSH_TIMEOUT_MS;
+    while (queueRef.current.length && isOnline() && Date.now() < deadline) {
+      void flushQueuedCommands();
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    if (queueRef.current.length && !isOnline()) {
+      setControlMessage(UNSENT_ACTION_MESSAGE);
+      return;
+    }
+    // enviada, ou ainda em envio com conexão: o Sortear mostra a ação pendente e fica bloqueado até ela chegar
+    setControlMessage('');
+    window.location.href = href;
+  }
+
   function confirmPendingAction() {
     const action = pendingConfirmation?.type;
     setPendingConfirmation(null);
@@ -1374,7 +1411,7 @@ export default function SharedSessionPage() {
         </button>
         <a className="draw-btn" href={session.role === 'organizer'
           ? `/sortear.html?organizador=${id}#organizador=${encodeURIComponent(accessToken)}`
-          : `/sortear.html?visualizador=${id}#visualizador=${encodeURIComponent(accessToken)}`}>Sortear time</a>
+          : `/sortear.html?visualizador=${id}#visualizador=${encodeURIComponent(accessToken)}`} onClick={openDrawPage}>Sortear time</a>
       </div>
       <div className="name-block b"><div className="team-name b">{teams[1] || score.nameB || 'Time 2'}</div></div>
     </header>
@@ -1412,7 +1449,7 @@ export default function SharedSessionPage() {
           {session.role === 'organizer' && <section className="shared-organizer-actions">
             <h2>Controle e ações</h2>
             <p>{controlLabel}</p>
-            <a className="shared-inline-action" href={`/sortear.html?organizador=${id}#organizador=${encodeURIComponent(accessToken)}`}>Gerenciar fila e participantes no Sortear</a>
+            <a className="shared-inline-action" href={`/sortear.html?organizador=${id}#organizador=${encodeURIComponent(accessToken)}`} onClick={openDrawPage}>Gerenciar fila e participantes no Sortear</a>
             {session.status === 'active' && (!control?.held || (control?.takeoverAvailable && !control?.ownedByThisDevice)) && (
               <button className="shared-inline-action" type="button" disabled={connection !== 'connected' || controlBusy || !accessToken || !deviceId} onClick={() => controlAction('claim')}>Assumir controle</button>
             )}
