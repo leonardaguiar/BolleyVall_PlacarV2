@@ -151,7 +151,8 @@ const Fila = (function () {
     sequencia[ids[1]] = 1;
     return {
       quadra: [ids[0], ids[1]],                               // os dois primeiros jogam
-      fila: (Array.isArray(fase.preparados)?fase.preparados:ids.slice(2)).map(id => ({ id: id, jogou: false })),
+      // F-028: no Modelo 2 a fila de times fica sempre vazia (pote de pessoas); "preparados" de links antigos é ignorado
+      fila: fase.modelo2 ? [] : (Array.isArray(fase.preparados)?fase.preparados:ids.slice(2)).map(id => ({ id: id, jogou: false })),
       sequencia: sequencia,                                   // jogos seguidos de cada time em quadra
       jogos: 0,
       vencedor: null,                                         // só usado no modo 'jogo'
@@ -192,6 +193,7 @@ const Fila = (function () {
       normalizarParticipantes();
       if(!estado.gestao) estado.gestao=inicializarGestao();
       normalizarStatsGestao();
+      normalizarFilaModelo2();
       renderizar();
     return { linhas: salvo.linhas, formulario: formularioDoSorteio };
     } catch (erro) {
@@ -241,6 +243,7 @@ const Fila = (function () {
     if(dados.gestao) estado.gestao=dados.gestao;
     if(dados.plano) plano=dados.plano;
     if(plano.configuracao) plano.configuracao.vencedorPermanece = opcaoAtual;
+    normalizarFilaModelo2();   // F-028: a pilha pode ter estados salvos antes da correção
     finalizarAcao();
   }
 
@@ -525,8 +528,7 @@ const Fila = (function () {
     ];
     combinacoes.forEach((time,i)=>linhas.push(['q',plano.unit+' '+(i+1)+': '+time.map(p=>p.n).join(' + ')]));
     linhas.push(['m',(modelo.totalCombinacoes>2000?'Lista compartilhada limitada a 2.000 composições de '+modelo.totalCombinacoes.toLocaleString('pt-BR')+' possíveis. ':modelo.totalCombinacoes.toLocaleString('pt-BR')+' combinações possíveis. ')+(modelo.tamanho===2?TEXTO_REGRAS_DUPLA_MODELO2:'A fila do acompanhamento prioriza quem está há mais tempo sem jogar e tenta evitar repetir formações ainda não usadas.')]);
-    if(fase.fila.length===1) linhas.push(['m','Uma equipe futura está preparada; o adversário será definido quando a partida atual terminar.']);
-    else if(fase.fila.length===0) linhas.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
+    linhas.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
     const vencedorModelo2=modelo.tamanho===3?'O trio vencedor':'A dupla vencedora';
     linhas.push(['m',vencedorPermanece()?vencedorModelo2+' permanece por mais uma partida e depois sai da quadra.':vencedorModelo2+' sai da quadra após a partida.']);
     const corpo=linhas.map(linha=>linha[1]).join('|');
@@ -554,58 +556,28 @@ const Fila = (function () {
     return chaves;
   }
 
-  // extra (F-018, opcional): { misto, proibidas } — misto troca o do modelo; proibidas são formações que não podem sair
-  function escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario,extra={}){
-    const reservados=new Set((nomesReservados||[]).map(chavePessoa));
-    return DuplasModelo2.escolherDuplas({
-      pessoas:pessoas.filter(p=>!reservados.has(chavePessoa(p.n))),
-      quantas:quantas,
-      estatisticas:nome=>obterStats(nome),
+  // F-028: opções comuns da montagem do Modelo 2 (regras em duplas-modelo2.js, as mesmas da sala)
+  function opcoesDaMontagemModelo2(fase){
+    const modelo=fase.modelo2;
+    normalizarUsadasPorFormato(modelo);
+    return {
+      ativos:ativos(),
+      tamanho:modelo.tamanho,
+      misto:!!modelo.misto,
+      cap:modelo.tamanho===3?(modelo.cap||null):null,
       niveis:niveisDoPlano(),
-      usadas:fase.modelo2.usadas||[],
+      estatisticas:nome=>obterStats(nome),
+      usadas:modelo.usadas||[],
       vencedoras:duplasVencedoras(),
-      misto:extra.misto!==undefined?extra.misto:fase.modelo2.misto,
-      proibidas:extra.proibidas||null,
-      adversario:adversario||null
-    });
+      evitarJuntos:DuplasModelo2.timesPerdedoresSemJogar(estado.historico)   // quem perdeu e ainda não voltou a jogar
+    };
   }
 
-  // "adversario": nomes da equipe que a primeira formação vai enfrentar, quando já se sabe
-  // "extra": o mesmo de escolherDuplasModelo2
-  function escolherFormacoesModelo2(fase,pessoas,quantas,nomesReservados=[],adversario=null,extra={}){
-    const modelo=fase.modelo2,k=modelo.tamanho;
-    if(!modelo||quantas<1) return [];
-    normalizarUsadasPorFormato(modelo);
-    if(k===2) return escolherDuplasModelo2(fase,pessoas,quantas,nomesReservados,adversario,extra);
-    const reservados=new Set(nomesReservados.map(chavePessoa));
-    const proibidas=extra.proibidas||new Set();
-    const candidatos=gerarCombinacoesModelo2(pessoas,k,modelo.cap)
-      .filter(time=>time.every(p=>!reservados.has(chavePessoa(p.n)))&&!proibidas.has(DuplasModelo2.chaveDupla(time)));
-    const comMisto=extra.misto!==undefined?extra.misto:modelo.misto;
-    const usadas=new Set(modelo.usadas||[]);
-    const pontuar=time=>{
-      const espera=time.reduce((s,p)=>s+prioridadePessoa(p),0);
-      const misto=comMisto&&time.some(p=>p.g==='M')&&time.some(p=>p.g==='F')?1000000:0;
-      const nova=usadas.has(assinaturaEquipe(time.map(p=>p.n)))?0:1000000000;
-      return espera+misto+nova+Math.random();
-    };
-    const avaliados=candidatos.map(time=>({time,score:pontuar(time),espera:time.reduce((s,p)=>s+obterStats(p.n).espera,0)}));
-    if(quantas===1){
-      const melhor=avaliados.sort((a,b)=>b.score-a.score)[0];
-      return melhor?[melhor.time]:[];
-    }
-    let melhor=null,melhorScore=-Infinity;
-    for(let i=0;i<avaliados.length;i++){
-      const nomes=new Set(avaliados[i].time.map(p=>chavePessoa(p.n)));
-      for(let j=i+1;j<avaliados.length;j++){
-        if(avaliados[j].time.some(p=>nomes.has(chavePessoa(p.n)))) continue;
-        const score=avaliados[i].score+avaliados[j].score-Math.abs(avaliados[i].espera-avaliados[j].espera)*2;
-        if(score>melhorScore){melhorScore=score;melhor=[avaliados[i].time,avaliados[j].time];}
-      }
-    }
-    if(melhor) return melhor;
-    const melhorTime=avaliados.sort((a,b)=>b.score-a.score)[0];
-    return melhorTime?[melhorTime.time]:[];
+  // dois times entre as pessoas informadas (quadra refeita ou troca de formato)
+  function escolherFormacoesModelo2(fase,pessoas,quantas){
+    if(!fase.modelo2||quantas<1) return [];
+    const opcoes={...opcoesDaMontagemModelo2(fase),pessoas:pessoas,quantas:quantas};
+    return fase.modelo2.tamanho===3?DuplasModelo2.escolherTrios(opcoes):DuplasModelo2.escolherDuplas(opcoes);
   }
 
   function adicionarTimeModelo2(fase,time){
@@ -618,86 +590,44 @@ const Fila = (function () {
     return id;
   }
 
-  function completarFilaModelo2(fase){
-    const modelo=fase.modelo2;if(!modelo) return;
-    const emQuadra=nomesReservadosParaAQuadra(fase);   // inclui quem volta à quadra no fim da partida (F-002)
-    const reservados=new Set(fase.fila.flatMap(item=>dadosDaFase().times[item.id]||[]).map(chavePessoa));
-    const disponiveis=ativos().filter(p=>!emQuadra.has(chavePessoa(p.n))&&!reservados.has(chavePessoa(p.n)));
-    const vagas=Math.min(2-fase.fila.length,Math.floor(disponiveis.length/modelo.tamanho));
-    if(vagas<1) return;
-    const adversario=fase.fila.length===1?(dadosDaFase().times[fase.fila[0].id]||null):null;
-    const novos=escolherFormacoesModelo2(fase,disponiveis,vagas,[],adversario);
-    novos.forEach(time=>fase.fila.push({id:adicionarTimeModelo2(fase,time),jogou:false}));
-  }
-
-  // F-018: acrescenta em "proximos" (ids) os times que faltam, sem as pessoas do vencedor sempre que possível.
-  // O time vencedor já está com os donos de volta às vagas (F-002), então o substituto que venceu fica livre.
-  function completarSemOVencedorModelo2(fase,idVencedor,proximos){
-    const modelo=fase.modelo2;
-    const reservados=proximos.flatMap(id=>dadosDaFase().times[id]||[]);
-    const chavesReservadas=new Set(reservados.map(chavePessoa));
-    const adversario=proximos.length===1?reservados:null;
-    const novos=DuplasModelo2.completarSemVencedor({
-      livres:ativos().filter(p=>!chavesReservadas.has(chavePessoa(p.n))),
-      vencedores:dadosDaFase().times[idVencedor]||[],
-      quantas:2-proximos.length,
-      tamanho:modelo.tamanho,
-      misto:!!modelo.misto,
-      prioridade:prioridadePessoa,
-      escolher:(pessoas,quantas,extra)=>escolherFormacoesModelo2(fase,pessoas,quantas,[],adversario,extra)
-    });
-    novos.forEach(time=>proximos.push(adicionarTimeModelo2(fase,time)));
-  }
-
-  // vencedorSai: usado pelo cancelamento de partida, que tira os dois times da quadra
-  function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor,{vencedorSai=false}={}){
-    const modelo=fase.modelo2,k=modelo.tamanho;
-    normalizarUsadasPorFormato(modelo);
-    fase.quadra.forEach(id=>{
-      const assinatura=assinaturaEquipe(dadosDaFase().times[id]||[]);
-      if(assinatura&&!modelo.usadas.includes(assinatura)) modelo.usadas.push(assinatura);
-    });
-    const preparados=fase.fila.map(item=>item.id);
-    const permanece=!vencedorSai&&vencedorPermanece()&&fase.sequencia[idVencedor]<JOGOS_SEGUIDOS_MAXIMO;
+  // F-028: fim da partida no Modelo 2. O time que entra é montado agora, com o pote de pessoas (todas as ativas
+  // fora da quadra, inclusive quem acabou de perder). Mesma regra no placar da sala (finishLocalMatch em app/s/[id]/page.jsx).
+  // cancelada: os dois times saem e entram dois novos (cancelamento de partida, F-001)
+  function atualizarFilaModelo2DepoisDoJogo(fase,idVencedor,{cancelada=false}={}){
+    marcarFormacoesAtuaisUsadasModelo2(fase);
+    const idPerdedor=fase.quadra[0]===idVencedor?fase.quadra[1]:fase.quadra[0];
+    const nomes=id=>(dadosDaFase().times[id]||[]).slice();   // já com os donos de volta às vagas (F-002)
+    const permanece=!cancelada&&vencedorPermanece()&&(fase.sequencia[idVencedor]||1)<JOGOS_SEGUIDOS_MAXIMO;
     fase.fila=[];
+    const entram=DuplasModelo2.proximaPartidaModelo2({
+      ...opcoesDaMontagemModelo2(fase),
+      caso:cancelada?'cancelada':permanece?'fica':'sai',
+      vencedor:nomes(idVencedor),
+      perdedor:nomes(idPerdedor)
+    });
+    if(!entram){
+      fase.bloqueada=true;estado.gestao.mensagem='Não foi possível formar duas equipes para a próxima partida. Reative ou adicione participantes para continuar.';return;
+    }
     if(permanece){
-      let adversario=preparados.shift();
-      if(adversario===undefined){
-        const nomesVencedores=dadosDaFase().times[idVencedor];
-        const escolhido=escolherFormacoesModelo2(fase,ativos(),1,nomesVencedores,nomesVencedores);
-        if(escolhido.length) adversario=adicionarTimeModelo2(fase,escolhido[0]);
-      }
-      if(adversario===undefined){
-        fase.bloqueada=true;estado.gestao.mensagem='Não foi possível formar a próxima equipe. Reative ou adicione participantes para continuar.';return;
-      }
-      fase.quadra=[idVencedor,adversario];
+      const desafiante=adicionarTimeModelo2(fase,entram[0]);
+      fase.quadra=[idVencedor,desafiante];
       fase.sequencia[idVencedor]=(fase.sequencia[idVencedor]||1)+1;
-      fase.sequencia[adversario]=1;
-      preparados.forEach(id=>fase.fila.push({id:id,jogou:false}));
+      fase.sequencia[desafiante]=1;
     }else{
-      let proximos=preparados.slice(0,2);
-      // F-018: o vencedor tem de sair; o que falta é montado sem as pessoas dele (o cancelamento, F-001, fica como antes).
-      // Mesma regra no placar da sala (finishLocalMatch em app/s/[id]/page.jsx).
-      if(!vencedorSai&&proximos.length<2) completarSemOVencedorModelo2(fase,idVencedor,proximos);
-      while(proximos.length<2){
-        const reservados=proximos.flatMap(id=>dadosDaFase().times[id]||[]);
-        const adversario=proximos.length===1?reservados:null;
-        const restantes=escolherFormacoesModelo2(fase,ativos(),2-proximos.length,reservados,adversario);
-        if(!restantes.length) break;
-        const antes=proximos.length;
-        restantes.forEach(time=>proximos.push(adicionarTimeModelo2(fase,time)));
-        if(proximos.length===antes) break;
-      }
-      if(proximos.length<2){
-        fase.bloqueada=true;estado.gestao.mensagem='Não foi possível formar duas equipes para a próxima partida. Reative ou adicione participantes para continuar.';return;
-      }
-      fase.quadra=proximos.slice(0,2);
-      fase.quadra.forEach(id=>fase.sequencia[id]=1);
-      preparados.slice(2).forEach(id=>fase.fila.push({id:id,jogou:false}));
+      fase.quadra=entram.map(time=>adicionarTimeModelo2(fase,time));
+      fase.quadra.forEach(id=>{fase.sequencia[id]=1;});
     }
     fase.bloqueada=false;
     estado.gestao.mensagem='';
-    completarFilaModelo2(fase);
+  }
+
+  // F-028: acompanhamentos, links e salas de antes da correção podem ter times preparados na fila do Modelo 2.
+  // As pessoas deles voltam ao pote (que é derivado de quem não está em quadra) com a espera que tinham.
+  function normalizarFilaModelo2(){
+    if(!plano||!estado||!Array.isArray(estado.fases)) return;
+    estado.fases.forEach((fase,indice)=>{
+      if(fase&&(fase.modelo2||plano.fases?.[indice]?.modelo2)&&Array.isArray(fase.fila)&&fase.fila.length) fase.fila=[];
+    });
   }
 
   function adicionarTimesNaFila(fase,times){
@@ -735,7 +665,7 @@ const Fila = (function () {
         });
         fase.revisaoJogo=(fase.revisaoJogo||0)+1;
       }
-      if(fase.modelo2){fase.fila=[];completarFilaModelo2(fase);atualizarListaCompartilhadaModelo2(fase);}
+      if(fase.modelo2){fase.fila=[];atualizarListaCompartilhadaModelo2(fase);}
       else adicionarTimesNaFila(fase,gerarFilaDinamica(participantes,2,config,fase));
       if(estado.faseAtual<plano.fases.length-1) atualizarFuturasRodadas(estado.faseAtual);
       return true;
@@ -764,8 +694,7 @@ const Fila = (function () {
         fase.quadra=times.map(time=>{const id=adicionarTimeModelo2(fase,time);fase.sequencia[id]=1;return id;});
         fase.revisaoJogo=(fase.revisaoJogo||0)+1;
       }
-      fase.fila=[];
-      completarFilaModelo2(fase);
+      fase.fila=[];   // F-028: pote de pessoas; o próximo time é montado no fim da partida
       atualizarListaCompartilhadaModelo2(fase);
       return !fase.bloqueada;
     }
@@ -1289,16 +1218,11 @@ const Fila = (function () {
     });
     gravarVagas(fase,vagasSemDonoRepetido(dados.times,fase.quadra,vagas));   // F-014: uma pessoa, uma vaga
 
-    // quem sai conta como quem acabou de sair da quadra, sem somar jogo (regra 13)
-    obterStats(sai).espera=0;
+    // quem sai conta como quem acabou de sair da quadra, sem somar jogo (regra 13).
+    // F-028: no Modelo 2, a espera de quem está ausente fica congelada
+    const saiAusente=estado.gestao.ausentes.some(n=>chavePessoa(n)===chavePessoa(sai));
+    if(!(fase.modelo2&&saiAusente)) obterStats(sai).espera=0;
     if(fase.rotativoEstado&&fase.rotativoEstado.espera) fase.rotativoEstado.espera[chavePessoa(sai)]=0;
-
-    // Modelo 2: time preparado com alguém que está (ou volta) em quadra é refeito
-    if(fase.modelo2){
-      const reservados=nomesReservadosParaAQuadra(fase);
-      fase.fila=fase.fila.filter(item=>!(dados.times[item.id]||[]).some(n=>reservados.has(chavePessoa(n))));
-      completarFilaModelo2(fase);
-    }
 
     const item={entra:entra,sai:sai,definitiva:fixo?(definitiva||!!donoAusente):null};
     if(fixo&&!definitiva&&donoAusente) item.donoAusente=donoAusente;
@@ -1350,7 +1274,8 @@ const Fila = (function () {
     const participante=normalizarParticipantes()[indice];if(!participante)return;
     guardarParaDesfazer();
     estado.gestao.ausentes=estado.gestao.ausentes.filter(n=>chavePessoa(n)!==chavePessoa(participante.n));
-    obterStats(participante.n).espera=0;
+    // F-028: no Modelo 2 a pessoa volta com a espera que tinha ao ser marcada ausente (congelada); nos outros modos zera
+    if(!faseAtual()?.modelo2) obterStats(participante.n).espera=0;
     estado.gestao.mensagem='Participante reativado para os próximos sorteios.';
     const chaveAntes=chaveDaPartidaAtual();
     solicitarRetornoParaTrio();
@@ -1686,7 +1611,7 @@ const Fila = (function () {
 
     // Modelo 2: os dois times saem, como se o vencedor não permanecesse
     if (fase.modelo2) {
-      atualizarFilaModelo2DepoisDoJogo(fase, cancelados[0], { vencedorSai: true });
+      atualizarFilaModelo2DepoisDoJogo(fase, cancelados[0], { cancelada: true });
       return !fase.bloqueada;
     }
 
@@ -2290,11 +2215,8 @@ const Fila = (function () {
     const configRotativa=dadosDaFase().rotativo;
     if(fase.modelo2){
       caixa.appendChild(criar('div','small','Modelo 2 · a fila é formada durante os jogos, priorizando quem está há mais tempo sem jogar.'));
-      if(fase.fila.length===0){
-        caixa.appendChild(criar('div','etiqueta','AGUARDANDO O FIM DA PARTIDA PARA FORMAR OS PRÓXIMOS TIMES'));
-      }else{
-        caixa.appendChild(criar('div','small','Próximos times preparados'));
-      }
+      // F-028: não há times preparados; o próximo time é montado no fim da partida
+      caixa.appendChild(criar('div','etiqueta','AGUARDANDO O FIM DA PARTIDA PARA FORMAR OS PRÓXIMOS TIMES'));
     }
     if(configRotativa && configRotativa.modo==='reservas'){
       caixa.appendChild(criar('div','small','Reservas · quem está há mais tempo sem jogar entra primeiro.'));
@@ -2357,19 +2279,7 @@ const Fila = (function () {
     if (temTimesNaFila()) renderizarReservasDosFixos(caixa, fase);
 
     if(fase.modelo2){
-      caixa.appendChild(criar('div','small','Reservas · quem está há mais tempo sem jogar entra primeiro.'));
-      const emQuadra=new Set(fase.quadra.flatMap(id=>dadosDaFase().times[id]||[]).map(chavePessoa));
-      const reservas=fase.modelo2.jogadores.filter(p=>!emQuadra.has(chavePessoa(p.n))).slice().sort((a,b)=>{
-        const statsA=obterStats(a.n),statsB=obterStats(b.n);
-        return statsB.espera-statsA.espera||statsA.partidas-statsB.partidas||a.n.localeCompare(b.n,'pt-BR');
-      });
-      if(!reservas.length) caixa.appendChild(criar('div','etiqueta','TODOS OS PARTICIPANTES ESTÃO NA QUADRA'));
-      reservas.forEach((p,i)=>{
-        const linha=criar('div','linha'+(i<3?' proximo':''));
-        linha.appendChild(criar('div','nome',p.n));
-        linha.appendChild(criar('span','etiqueta',(obterStats(p.n).espera||0)+' jogo(s) aguardando'));
-        caixa.appendChild(linha);
-      });
+      renderizarPoteModelo2(caixa, fase);
       const pendente=modoSalaCompartilhada
         ? (estado.gestao?.mudancaFormatoPendente ? {tamanho:estado.gestao.mudancaFormatoPendente==='trios'?3:2} : null)
         : fase.mudancaFormatoPendente;
@@ -2382,6 +2292,31 @@ const Fila = (function () {
       if(pendente) caixa.appendChild(criar('div','small','A troca acontecerá depois que a partida atual terminar.'));
       else if(botaoFormato.disabled) caixa.appendChild(criar('div','small','São necessárias pelo menos '+(tamanhoDestino*2)+' pessoas disponíveis para jogar em '+nomeDestino+'.'));
     }
+  }
+
+  // F-028: pote do Modelo 2 = todos os participantes fora da quadra, inclusive ausentes (com a etiqueta AUSENTE,
+  // a espera congelada e sem o destaque de "próximo"). Ordem: mais espera, menos partidas, nome.
+  function renderizarPoteModelo2(caixa, fase) {
+    caixa.appendChild(criar('div', 'small', 'Pote · quem está há mais tempo sem jogar entra primeiro.'));
+    const emQuadra = new Set(fase.quadra.flatMap(id => dadosDaFase().times[id] || []).map(chavePessoa));
+    const ausentes = new Set(estado.gestao.ausentes.map(chavePessoa));
+    const pote = normalizarParticipantes().filter(p => !emQuadra.has(chavePessoa(p.n))).sort((a, b) => {
+      const statsA = obterStats(a.n), statsB = obterStats(b.n);
+      return statsB.espera - statsA.espera || statsA.partidas - statsB.partidas || a.n.localeCompare(b.n, 'pt-BR');
+    });
+    if (!pote.length) caixa.appendChild(criar('div', 'etiqueta', 'TODOS OS PARTICIPANTES ESTÃO NA QUADRA'));
+    let destacados = 0;   // as 3 primeiras pessoas que podem entrar
+    pote.forEach(p => {
+      const ausente = ausentes.has(chavePessoa(p.n));
+      const destaque = !ausente && destacados < 3;
+      if (destaque) destacados++;
+      const linha = criar('div', 'linha' + (destaque ? ' proximo' : ''));
+      const nome = criar('div', 'nome', p.n);
+      if (ausente) nome.appendChild(criar('div', 'etiqueta', 'AUSENTE'));
+      linha.appendChild(nome);
+      linha.appendChild(criar('span', 'etiqueta', (obterStats(p.n).espera || 0) + ' jogo(s) aguardando'));
+      caixa.appendChild(linha);
+    });
   }
 
   // dupla/trio fixo: quem está ativo e fora da quadra e dos times da fila (ex.: quem saiu numa substituição).
@@ -2671,6 +2606,7 @@ const Fila = (function () {
     estado = andamento.estado;      // já validado e com a pilha de desfazer vazia
     if(!estado.gestao) estado.gestao=inicializarGestao();
     normalizarStatsGestao();
+    normalizarFilaModelo2();
     salvar();
     renderizar();
   }
@@ -2685,6 +2621,7 @@ const Fila = (function () {
     normalizarParticipantes();
     normalizarStatsGestao();
     normalizarTrocaFormatoCompartilhada();
+    normalizarFilaModelo2();
     renderizar();
   }
 
@@ -2696,6 +2633,7 @@ const Fila = (function () {
     normalizarParticipantes();
     normalizarStatsGestao();
     normalizarTrocaFormatoCompartilhada();
+    normalizarFilaModelo2();
     renderizar();
   }
 

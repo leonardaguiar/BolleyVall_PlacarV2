@@ -1,7 +1,8 @@
 // Grupo 1 · F-018: no Modelo 2, quando o vencedor tem de sair, o time que falta é montado sem as pessoas dele
 // (public/fila.js + public/duplas-modelo2.js, completarSemVencedor). Casos montados à mão: Fluxos 1 a 6 do
-// 01-requisitos.md, misto (critério 9), vencedor que fica (critério 10), 2 times preparados (critério 11) e a
-// função pura chamada direto no Node (critérios 4, 9 e 13).
+// 01-requisitos.md, misto (critério 9), vencedor que fica (critério 10) e a função pura chamada direto no Node
+// (critérios 4, 9 e 13). F-028: não há mais times preparados; os casos que dependiam deles foram reescritos
+// para o pote de pessoas (o time é montado no fim da partida e a dupla/trio que perdeu não volta junto).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -33,7 +34,6 @@ function encerrar(s) {
   const a = s.consulta();
   const vencedor = a.timeDaQuadra(0).slice();
   const perdedor = a.timeDaQuadra(1).slice();
-  const preparados = a.timesDaFila().map(t => t.slice());
   const chavesVencedor = new Set(chaves(vencedor));
   const foraDoVencedor = a.ativos.filter(p => !chavesVencedor.has(chavePessoa(p.n))).length;
   const confrontoAntes = confronto(a);
@@ -41,7 +41,7 @@ function encerrar(s) {
   const d = s.consulta();
   const naQuadra = chaves(d.nomesNaQuadra());
   return {
-    a, d, vencedor, perdedor, preparados, foraDoVencedor, confrontoAntes,
+    a, d, vencedor, perdedor, foraDoVencedor, confrontoAntes,
     k: vencedor.length,
     doVencedor: naQuadra.filter(n => chavesVencedor.has(n)).length,
     formacaoVoltou: [0, 1].some(lado => chaveTime(d.timeDaQuadra(lado)) === chaveTime(vencedor))
@@ -52,8 +52,9 @@ function encerrar(s) {
 function conferirSaida(r, rotulo) {
   const { d } = r;
   assert.ok(!d.fase.bloqueada, rotulo + ': a fila não pode travar');
-  const todos = chaves([...d.nomesNaQuadra(), ...d.timesDaFila().flat()]);
-  assert.equal(new Set(todos).size, todos.length, rotulo + ': ninguém em dois lugares (quadra + fila)');
+  assert.equal(d.fase.fila.length, 0, rotulo + ': fila de times vazia no Modelo 2 (F-028)');
+  const todos = chaves(d.nomesNaQuadra());
+  assert.equal(new Set(todos).size, todos.length, rotulo + ': ninguém em dois lugares');
   assert.ok(todos.every(n => !d.ausentes.has(n)), rotulo + ': ausente não entra');
   const minimo = Math.max(0, 2 * r.k - r.foraDoVencedor);
   assert.equal(r.doVencedor, minimo, rotulo + ': pessoas do vencedor na partida seguinte (vencedor '
@@ -63,29 +64,33 @@ function conferirSaida(r, rotulo) {
 
 // ---------- Fluxos 1 a 6 ----------
 
-test('F-018 · Fluxo 1: dupla Modelo 2, 6 pessoas, opção desligada, 1 preparado: entra o preparado contra o perdedor', async () => {
+// a dupla (ou trio) que perdeu não está inteira em nenhum dos times da partida seguinte
+const perdedorSeparado = r => [0, 1].every(lado => chaveTime(r.d.timeDaQuadra(lado)) !== chaveTime(r.perdedor));
+
+test('F-018/F-028 · Fluxo 1: dupla Modelo 2, 6 pessoas, opção desligada: entram as 4 de fora do vencedor e a dupla que perdeu é separada', async () => {
   for (const semente of SEMENTES) {
     await comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 6) }, semente, async s => {
       s.vencedorPermanece(false);
+      assert.equal(s.consulta().fase.fila.length, 0, 'sem time preparado');
       const r = encerrar(s);
-      assert.equal(r.preparados.length, 1, 'com 6 pessoas há 1 time preparado');
       conferirSaida(r, 'semente ' + semente);
-      const esperado = [chaveTime(r.preparados[0]), chaveTime(r.perdedor)].sort().join(' x ');
-      assert.equal(confronto(r.d), esperado);
+      assert.equal(r.doVencedor, 0);
+      assert.ok(perdedorSeparado(r), 'semente ' + semente + ': a dupla ' + r.perdedor.join(' + ') + ' voltou junta');
     });
   }
 });
 
-test('F-018 · Fluxo 1 + Desfazer: volta à partida anterior e à fila com o preparado (critério 15)', () =>
+test('F-018/F-028 · Fluxo 1 + Desfazer: volta à partida anterior, com a fila vazia e as esperas de antes (critério 15)', () =>
   comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 6) }, 7, async s => {
     s.vencedorPermanece(false);
     const antes = s.consulta();
-    const quadraAntes = antes.quadra.slice(), filaAntes = antes.timesDaFila().map(chaveTime);
+    const quadraAntes = antes.quadra.slice(), statsAntes = JSON.stringify(antes.estado.gestao.stats);
     conferirSaida(encerrar(s), 'encerramento');
     s.desfazer();
     const depois = s.consulta();
     assert.deepEqual(depois.quadra, quadraAntes);
-    assert.deepEqual(depois.timesDaFila().map(chaveTime), filaAntes);
+    assert.equal(depois.fase.fila.length, 0);
+    assert.equal(JSON.stringify(depois.estado.gestao.stats), statsAntes);
   }));
 
 test('F-018 · Fluxo 2: opção ligada, vencedor com 2 partidas seguidas sai e nenhuma pessoa dele volta', async () => {
@@ -106,14 +111,14 @@ test('F-018 · Fluxo 2: opção ligada, vencedor com 2 partidas seguidas sai e n
   }
 });
 
-test('F-018 · Fluxo 3: trio Modelo 2, 9 pessoas, opção desligada: trio preparado contra o trio perdedor', async () => {
+test('F-018/F-028 · Fluxo 3: trio Modelo 2, 9 pessoas, opção desligada: entram 2 trios sem o vencedor e o trio que perdeu não volta inteiro', async () => {
   for (const semente of SEMENTES.slice(0, 6)) {
     await comSorteio({ modo: 'trio-modelo2', pessoas: NOMES.slice(0, 9), maxHomens: '' }, semente, async s => {
       s.vencedorPermanece(false);
       const r = encerrar(s);
-      assert.equal(r.preparados.length, 1);
       conferirSaida(r, 'semente ' + semente);
-      assert.equal(confronto(r.d), [chaveTime(r.preparados[0]), chaveTime(r.perdedor)].sort().join(' x '));
+      assert.equal(r.doVencedor, 0);
+      assert.ok(perdedorSeparado(r), 'semente ' + semente + ': o trio ' + r.perdedor.join(' + ') + ' voltou inteiro');
     });
   }
 });
@@ -218,17 +223,27 @@ test('F-018 · misto: sem opção mista sem o vencedor, entra dupla não mista e
 
 // ---------- o que não muda (critérios 10 e 11) ----------
 
-test('F-018 · opção ligada e 1ª vitória: o vencedor fica e enfrenta o 1º time preparado (como antes)', () =>
-  comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 8) }, 3, async s => {
-    s.vencedorPermanece(true);
-    const q = s.consulta();
-    const W = q.quadra[0], [P1, P2] = q.idsDaFila();
-    assert.equal(q.idsDaFila().length, 2);
-    s.venceu(W);
-    const d = s.consulta();
-    assert.deepEqual(d.quadra, [W, P1]);
-    assert.equal(d.idsDaFila()[0], P2);
-  }));
+test('F-028 · opção ligada e 1ª vitória: o vencedor fica e enfrenta uma dupla montada na hora com o topo do pote', async () => {
+  for (const semente of SEMENTES) {
+    await comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 8) }, semente, async s => {
+      s.vencedorPermanece(true);
+      const q = s.consulta();
+      const W = q.quadra[0], L = q.quadra[1];
+      const naQuadra = new Set(chaves(q.nomesNaQuadra()));
+      const esperavam = new Set(q.ativos.map(p => chavePessoa(p.n)).filter(n => !naQuadra.has(n)));
+      const nomesW = new Set(chaves(q.times[W])), perdedor = q.times[L].slice();
+      assert.equal(q.idsDaFila().length, 0, 'sem time preparado');
+      s.venceu(W);
+      const d = s.consulta();
+      assert.equal(d.quadra[0], W, 'o vencedor fica');
+      const desafiante = d.timeDaQuadra(1);
+      assert.ok(desafiante.every(n => !nomesW.has(chavePessoa(n))), 'sem pessoas do vencedor');
+      assert.ok(desafiante.some(n => esperavam.has(chavePessoa(n))), 'quem entra primeiro é do topo do pote: ' + desafiante.join(' + '));
+      assert.notEqual(chaveTime(desafiante), chaveTime(perdedor), 'a dupla que perdeu não volta junta');
+      assert.equal(d.idsDaFila().length, 0);
+    });
+  }
+});
 
 test('F-018 · opção ligada e 1ª vitória sem time preparado: adversário sem pessoas do vencedor (como antes)', () =>
   comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 5) }, 3, async s => {
@@ -242,14 +257,22 @@ test('F-018 · opção ligada e 1ª vitória sem time preparado: adversário sem
     assert.ok(d.timeDaQuadra(1).every(n => !nomesW.has(chavePessoa(n))));
   }));
 
-test('F-018 · 2 times preparados e opção desligada: entram os 2 preparados, na ordem (como antes)', () =>
-  comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 8) }, 5, async s => {
-    s.vencedorPermanece(false);
-    const preparados = s.consulta().idsDaFila();
-    assert.equal(preparados.length, 2);
-    s.venceuLado(0);
-    assert.deepEqual(s.consulta().quadra, preparados);
-  }));
+test('F-028 · 8 pessoas e opção desligada: entram 2 duplas montadas na hora, sem o vencedor, abertas pelo topo do pote', async () => {
+  for (const semente of SEMENTES) {
+    await comSorteio({ modo: 'dupla-modelo2', pessoas: NOMES.slice(0, 8) }, semente, async s => {
+      s.vencedorPermanece(false);
+      const q = s.consulta();
+      const naQuadra = new Set(chaves(q.nomesNaQuadra()));
+      const esperavam = new Set(q.ativos.map(p => chavePessoa(p.n)).filter(n => !naQuadra.has(n)));
+      const r = encerrar(s);
+      conferirSaida(r, 'semente ' + semente);
+      assert.equal(r.doVencedor, 0);
+      assert.ok(perdedorSeparado(r));
+      [0, 1].forEach(lado => assert.ok(r.d.timeDaQuadra(lado).some(n => esperavam.has(chavePessoa(n))),
+        'semente ' + semente + ': cada dupla abre com quem estava esperando (' + r.d.timeDaQuadra(lado).join(' + ') + ')'));
+    });
+  }
+});
 
 // ---------- função pura (duplas-modelo2.js) ----------
 

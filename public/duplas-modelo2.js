@@ -1,23 +1,33 @@
-// duplas-modelo2.js - regras da Dupla dinâmica · Modelo 2, sem nada de tela.
+// duplas-modelo2.js - regras do Modelo 2 (Dupla dinâmica e Trio rotativo), sem nada de tela.
 //
-// É usado em três lugares:
+// É usado em três lugares, que precisam chegar à mesma partida:
 //  - sortear.js (primeira partida e lista de referência);
-//  - fila.js (fila montada durante os jogos);
+//  - fila.js (partida seguinte, montada no fim de cada partida);
 //  - página da sala sincronizada (app/s/[id]/page.jsx).
 //
-// Regras (veja prd.md):
+// F-028: não existem times preparados. A fila do Modelo 2 é um POTE de pessoas (todos que estão fora da
+// quadra, inclusive quem acabou de perder) e o time é montado só na hora de entrar (proximaPartidaModelo2).
+// Ausente fica fora do pote de escolha: quem chama passa só as pessoas ativas.
+//
+// Regras das duplas (veja prd.md):
 //  Etapa A - quem entra primeiro: mais tempo sem jogar; empate: menos partidas; empate: sorteio.
 //  Etapa B - parceiro, em funil (cada regra só elimina candidatos se sobrar alguém):
 //    1. misto (obrigatório quando ligado; sem parceiro do outro gênero, espera o resultado)
+//    -  não refazer o time que acabou de perder (evitarJuntos), nem deixá-lo para o último time
 //    2. dupla inédita
 //    3. nível na dupla: evita 1 + 1 e depois 3 + 3
 //    4. equilíbrio de nível contra o adversário, quando ele já é conhecido
 //    5. parceiro que jogou menos partidas
-//    6. evitar formar de novo uma dupla que já venceu
-//    7. desempate: maior espera do parceiro; depois sorteio
+//    6. parceiro com maior tempo de espera
+//    7. evitar formar de novo uma dupla que já venceu
+//    8. sorteio
+// Trios (escolherTrios): topo do pote entre quem cabe em algum trio dentro do limite de homens; parceiros
+// pelo funil: sobra gente para o outro time, evitarJuntos, misto, trio inédito, menos partidas, mais espera, sorteio.
 //
 // completarSemVencedor (F-018) vale para duplas e trios do Modelo 2: quando o vencedor tem de sair,
 // monta os times que faltam sem as pessoas dele (ou com o mínimo delas, se não houver gente).
+//
+// Aleatoriedade: opcoes.aleatorio (padrão Math.random), para os testes poderem repetir uma escolha.
 (function (raiz, fabrica) {
   const modulo = fabrica();
   if (typeof module === 'object' && module.exports) module.exports = modulo;
@@ -42,16 +52,24 @@
     return nivelValido(niveis ? niveis[chavePessoa(nome)] : undefined);
   }
 
-  function embaralhar(lista) {
+  function embaralhar(lista, aleatorio = Math.random) {
     const copia = lista.slice();
     for (let i = copia.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
+      const j = Math.floor(aleatorio() * (i + 1));
       [copia[i], copia[j]] = [copia[j], copia[i]];
     }
     return copia;
   }
 
-  const sortearUm = lista => lista[Math.floor(Math.random() * lista.length)];
+  const sortearUm = (lista, aleatorio = Math.random) => lista[Math.floor(aleatorio() * lista.length)];
+
+  // estatísticas sempre numéricas: { espera, partidas }
+  function lerEstatisticas(opcoes) {
+    return nome => {
+      const stat = opcoes.estatisticas ? opcoes.estatisticas(nome) : null;
+      return { espera: Number(stat?.espera) || 0, partidas: Number(stat?.partidas) || 0 };
+    };
+  }
 
   // Mantém só os itens com a MENOR nota.
   function manterMenorNota(lista, nota) {
@@ -77,13 +95,14 @@
   const comoConjunto = valor => (valor instanceof Set ? valor : new Set(valor || []));
 
   // ---------- Etapa A: quem entra primeiro ----------
-  function escolherPrimeiraPessoa(pessoas, estatisticas) {
+  function escolherPrimeiraPessoa(pessoas, estatisticas, aleatorio) {
     let candidatos = manterMenorNota(pessoas, p => -estatisticas(p.n).espera);
     candidatos = manterMenorNota(candidatos, p => estatisticas(p.n).partidas);
-    return sortearUm(candidatos);
+    return sortearUm(candidatos, aleatorio);
   }
 
   // ---------- Etapa B: parceiro ----------
+  // regras.evitar(p): true se a dupla com p refaz (ou deixa para o último time) um time de evitarJuntos
   function escolherParceiro(primeira, candidatos, regras) {
     let lista = candidatos;
 
@@ -98,6 +117,9 @@
       lista = lista.filter(p => !regras.proibidas.has(chaveDupla([primeira, p])));
       if (!lista.length) return null;
     }
+
+    // F-028: não refazer a dupla que acabou de perder (se houver outra opção)
+    lista = filtrarSePossivel(lista, p => !regras.evitar(p));
 
     // 2. dupla inédita
     lista = filtrarSePossivel(lista, p => !regras.usadas.has(chaveDupla([primeira, p])));
@@ -114,17 +136,19 @@
     // 5. parceiro que jogou menos partidas
     lista = manterMenorNota(lista, p => regras.estatisticas(p.n).partidas);
 
-    // 6. evitar formar de novo uma dupla que já venceu
+    // 6. parceiro com maior tempo de espera
+    lista = manterMenorNota(lista, p => -regras.estatisticas(p.n).espera);
+
+    // 7. evitar formar de novo uma dupla que já venceu
     lista = filtrarSePossivel(lista, p => !regras.vencedoras.has(chaveDupla([primeira, p])));
 
-    // 7. desempate: maior espera, depois sorteio
-    lista = manterMenorNota(lista, p => -regras.estatisticas(p.n).espera);
-    return sortearUm(lista);
+    // 8. sorteio
+    return sortearUm(lista, regras.aleatorio);
   }
 
-  // Monta até "quantas" duplas sem pessoas em comum.
+  // Monta até "quantas" duplas sem pessoas em comum, uma de cada vez (topo do pote + parceiro).
   // opcoes:
-  //   pessoas      [{ n, g }] disponíveis (fora da quadra e fora da fila)
+  //   pessoas      [{ n, g }] disponíveis (todas as ativas fora da quadra, inclusive quem acabou de perder)
   //   quantas      1 ou 2
   //   estatisticas nome -> { espera, partidas }
   //   niveis       { chave: nível }
@@ -132,40 +156,172 @@
   //   vencedoras   duplas que já venceram (chaves "a|b")
   //   misto        true/false
   //   proibidas    duplas que não podem ser formadas (chaves "a|b"; opcional)
+  //   evitarJuntos duplas que acabaram de perder (ou de ter a partida cancelada): não voltam juntas se houver opção
   //   adversario   nomes da dupla adversária, se já conhecida
-  // Devolve uma lista de duplas ([pessoa, pessoa]). Pode devolver menos que "quantas":
-  // nesse caso o app espera o resultado da partida para montar o restante.
+  //   aleatorio    função 0..1 (opcional; padrão Math.random)
+  // Devolve uma lista de duplas ([pessoa, pessoa]). Pode devolver menos que "quantas" (misto sem parceiro).
   function escolherDuplas(opcoes) {
-    const estatisticas = nome => {
-      const stat = opcoes.estatisticas ? opcoes.estatisticas(nome) : null;
-      return { espera: Number(stat?.espera) || 0, partidas: Number(stat?.partidas) || 0 };
-    };
+    const estatisticas = lerEstatisticas(opcoes);
     const nivel = nome => nivelDe(opcoes.niveis, nome);
+    const aleatorio = opcoes.aleatorio || Math.random;
+    const evitarJuntos = comoConjunto(opcoes.evitarJuntos);
+    const quantas = opcoes.quantas || 1;
     const regrasBase = {
       misto: !!opcoes.misto,
       usadas: comoConjunto(opcoes.usadas),
       vencedoras: comoConjunto(opcoes.vencedoras),
       proibidas: comoConjunto(opcoes.proibidas),
       estatisticas,
-      nivel
+      nivel,
+      aleatorio
     };
 
     let disponiveis = (opcoes.pessoas || []).slice();
     let adversario = Array.isArray(opcoes.adversario) && opcoes.adversario.length ? opcoes.adversario.map(nomeDe) : null;
     const duplas = [];
 
-    for (let i = 0; i < (opcoes.quantas || 1); i++) {
+    for (let i = 0; i < quantas; i++) {
       if (disponiveis.length < 2) break;
-      const primeira = escolherPrimeiraPessoa(disponiveis, estatisticas);
+      const primeira = escolherPrimeiraPessoa(disponiveis, estatisticas, aleatorio);
+      const candidatos = disponiveis.filter(p => p !== primeira);
+      // faltam os 2 últimos times e só há 4 pessoas: o último time é quem sobrar
+      const ultimoTimeForcado = quantas - i === 2 && disponiveis.length === 4;
+      const evitar = p => evitarJuntos.has(chaveDupla([primeira, p]))
+        || (ultimoTimeForcado && evitarJuntos.has(chaveDupla(candidatos.filter(q => q !== p))));
       const forcaAdversario = adversario ? adversario.reduce((soma, nome) => soma + nivel(nome), 0) : null;
-      const parceiro = escolherParceiro(primeira, disponiveis.filter(p => p !== primeira), { ...regrasBase, forcaAdversario });
-      if (!parceiro) break;   // misto sem parceiro possível: espera o resultado
+      const parceiro = escolherParceiro(primeira, candidatos, { ...regrasBase, forcaAdversario, evitar });
+      if (!parceiro) break;   // misto sem parceiro possível
       const dupla = [primeira, parceiro];
       duplas.push(dupla);
       disponiveis = disponiveis.filter(p => p !== primeira && p !== parceiro);
       adversario = dupla.map(p => p.n);   // a próxima dupla enfrenta esta
     }
     return duplas;
+  }
+
+  // ---------- trios (Trio rotativo · Modelo 2) ----------
+
+  const ehMisto = time => time.some(p => p.g === 'M') && time.some(p => p.g === 'F');
+
+  // limite de homens no trio: cap = { N, exact } (exact: exatamente N; senão até N); sem cap, qualquer trio
+  function dentroDoLimite(trio, cap) {
+    if (!cap || !Number.isInteger(Number(cap.N))) return true;
+    const homens = trio.filter(p => p.g === 'M').length;
+    return cap.exact ? homens === Number(cap.N) : homens <= Number(cap.N);
+  }
+
+  // Monta até "quantas" trios sem pessoas em comum, um de cada vez. Mesmas opções de escolherDuplas, mais
+  // cap (limite de homens, obrigatório). Preferências, em funil (cada uma só elimina se sobrar algum trio):
+  // sobra gente para os times que faltam, evitarJuntos, misto, trio inédito, menos partidas, mais espera, sorteio.
+  // Pode devolver menos que "quantas".
+  function escolherTrios(opcoes) {
+    const estatisticas = lerEstatisticas(opcoes);
+    const aleatorio = opcoes.aleatorio || Math.random;
+    const usadas = comoConjunto(opcoes.usadas);
+    const proibidas = comoConjunto(opcoes.proibidas);
+    const evitarJuntos = comoConjunto(opcoes.evitarJuntos);
+    const quantas = opcoes.quantas || 1;
+    const valido = trio => dentroDoLimite(trio, opcoes.cap) && !proibidas.has(chaveDupla(trio));
+    const soma = (trio, campo) => trio.reduce((total, p) => total + estatisticas(p.n)[campo], 0);
+
+    let disponiveis = (opcoes.pessoas || []).slice();
+    const trios = [];
+    for (let i = 0; i < quantas; i++) {
+      const possiveis = combinacoesDe(disponiveis, 3).filter(valido);
+      if (!possiveis.length) break;
+      // quem entra primeiro: topo do pote entre quem cabe em algum trio válido
+      const cabem = disponiveis.filter(p => possiveis.some(trio => trio.includes(p)));
+      const primeira = escolherPrimeiraPessoa(cabem, estatisticas, aleatorio);
+      const sobra = trio => disponiveis.filter(p => !trio.includes(p));
+      let lista = possiveis.filter(trio => trio.includes(primeira));
+
+      // sobra gente para formar o próximo time
+      if (quantas - i > 1) lista = filtrarSePossivel(lista, trio => combinacoesDe(sobra(trio), 3).some(valido));
+      // F-028: não refazer o trio que acabou de perder, nem deixá-lo para o último time
+      const ultimoTimeForcado = quantas - i === 2 && disponiveis.length === 6;
+      lista = filtrarSePossivel(lista, trio => !evitarJuntos.has(chaveDupla(trio))
+        && !(ultimoTimeForcado && evitarJuntos.has(chaveDupla(sobra(trio)))));
+      if (opcoes.misto) lista = filtrarSePossivel(lista, ehMisto);
+      lista = filtrarSePossivel(lista, trio => !usadas.has(chaveDupla(trio)));
+      lista = manterMenorNota(lista, trio => soma(trio, 'partidas'));
+      lista = manterMenorNota(lista, trio => -soma(trio, 'espera'));
+      const trio = sortearUm(lista, aleatorio);
+      // o topo do pote abre o trio
+      trios.push([primeira, ...trio.filter(p => p !== primeira)]);
+      disponiveis = sobra(trio);
+    }
+    return trios;
+  }
+
+  // ---------- F-028: partida seguinte do Modelo 2 ----------
+
+  // Times que perderam e cujas pessoas ainda não voltaram a jogar (histórico do acompanhamento ou da sala).
+  // Entram em evitarJuntos: assim o time que perdeu não volta junto na próxima vez que entra, mesmo depois
+  // de esperar uma partida fora (era o que acontecia com os times preparados: perde, espera e volta junto).
+  function timesPerdedoresSemJogar(historico) {
+    const jogaramDepois = new Set();
+    const saida = [];
+    for (let i = (historico || []).length - 1; i >= 0; i--) {
+      const jogo = historico[i] || {};
+      const perdedores = jogo.cancelada ? [] : (Array.isArray(jogo.perdedores) ? jogo.perdedores : []);
+      if (perdedores.length > 1 && perdedores.every(nome => !jogaramDepois.has(chavePessoa(nome)))) saida.push(chaveDupla(perdedores));
+      const nomes = jogo.cancelada ? (jogo.teams || []).flat() : [...(jogo.vencedores || []), ...perdedores];
+      nomes.forEach(nome => jogaramDepois.add(chavePessoa(nome)));
+    }
+    return saida;
+  }
+
+  // Monta os times que entram na quadra no fim de uma partida (ou depois de um cancelamento ou de uma
+  // troca de formato). Usada pelo Sortear (fila.js) e pela sala (app/s/[id]/page.jsx).
+  // opcoes:
+  //   ativos       [{ n, g }] pessoas não ausentes, na ordem de plano.participantes
+  //   vencedor     nomes do time vencedor (com os donos de volta às vagas, F-002)
+  //   perdedor     nomes do time que perdeu
+  //   caso         'fica'       o vencedor permanece: entra 1 time, sem pessoas do vencedor
+  //                'sai'        o vencedor sai: entram 2 times, sem pessoas dele sempre que possível (F-018)
+  //                'cancelada'  partida cancelada: entram 2 times entre todos (vencedor/perdedor = os 2 times)
+  //                'novoFormato' troca de formato ou quadra refeita: 2 times entre todos
+  //   evitarJuntos outros times que não devem voltar juntos se houver opção (ex.: timesPerdedoresSemJogar)
+  //   tamanho      2 ou 3;  misto;  cap (trio);  niveis;  estatisticas;  usadas;  vencedoras;  aleatorio
+  // Devolve a lista dos times que entram (1 em 'fica', 2 nos outros casos) ou null se não for possível.
+  function proximaPartidaModelo2(opcoes) {
+    const tamanho = opcoes.tamanho === 3 ? 3 : 2;
+    const aleatorio = opcoes.aleatorio || Math.random;
+    const ativos = (opcoes.ativos || []).slice();
+    const vencedor = (opcoes.vencedor || []).map(nomeDe);
+    const perdedor = (opcoes.perdedor || []).map(nomeDe);
+    const estatisticas = lerEstatisticas(opcoes);
+    const chaves = times => times.filter(time => time.length).map(chaveDupla).concat(opcoes.evitarJuntos || []);
+
+    const montar = (pessoas, quantas, extra = {}) => {
+      const comuns = {
+        pessoas, quantas, aleatorio,
+        estatisticas: opcoes.estatisticas, niveis: opcoes.niveis,
+        usadas: opcoes.usadas, vencedoras: opcoes.vencedoras,
+        misto: extra.misto !== undefined ? extra.misto : !!opcoes.misto,
+        proibidas: extra.proibidas || null,
+        evitarJuntos: extra.evitarJuntos || [],
+        adversario: extra.adversario || null
+      };
+      return tamanho === 3 ? escolherTrios({ ...comuns, cap: opcoes.cap || null }) : escolherDuplas(comuns);
+    };
+    const completo = (times, quantas) => (times.length >= quantas ? times.slice(0, quantas) : null);
+
+    if (opcoes.caso === 'fica') {
+      const doVencedor = new Set(vencedor.map(chavePessoa));
+      const pessoas = ativos.filter(p => !doVencedor.has(chavePessoa(p.n)));
+      return completo(montar(pessoas, 1, { adversario: vencedor, evitarJuntos: chaves([perdedor]) }), 1);
+    }
+    if (opcoes.caso === 'sai') {
+      const times = completarSemVencedor({
+        livres: ativos, vencedores: vencedor, quantas: 2, tamanho, misto: !!opcoes.misto, aleatorio,
+        prioridade: p => { const stat = estatisticas(p.n); return stat.espera * 100 - stat.partidas * 4; },
+        escolher: (pessoas, quantas, extra) => montar(pessoas, quantas, { ...extra, evitarJuntos: chaves([perdedor]) })
+      });
+      return completo(times, 2);
+    }
+    if (opcoes.caso === 'cancelada') return completo(montar(ativos, 2, { evitarJuntos: chaves([vencedor, perdedor]) }), 2);
+    return completo(montar(ativos, 2), 2);
   }
 
   // ---------- lista de referência ----------
@@ -277,11 +433,12 @@
 
   // Monta os "quantas" times que faltam para a partida seguinte quando o vencedor tem de sair.
   // opcoes:
-  //   livres      [{ n, g }] ativos fora dos times preparados que entram
+  //   livres      [{ n, g }] ativos (F-028: todos, inclusive o vencedor e quem acabou de perder)
   //   vencedores  nomes do time vencedor (com os donos de volta às vagas, F-002)
   //   quantas     1 ou 2;  tamanho  2 ou 3;  misto  true/false
   //   prioridade  pessoa -> número (maior = entra antes)
   //   escolher    (pessoas, quantas, { misto, proibidas }) -> times (pode devolver menos)
+  //   aleatorio   função 0..1 (opcional; padrão Math.random)
   // Ordem das tentativas:
   //   1. só com quem não é do vencedor;
   //   2. com o mínimo de pessoas do vencedor (as de maior prioridade primeiro), sem refazer a formação
@@ -295,7 +452,7 @@
     const chavesVencedor = new Set((opcoes.vencedores || []).map(nomeDe).map(chavePessoa));
     const ehDoVencedor = pessoa => chavesVencedor.has(chavePessoa(pessoa.n));
     const semVencedor = livres.filter(p => !ehDoVencedor(p));
-    const doVencedor = embaralhar(livres.filter(ehDoVencedor))   // empate na prioridade: sorteio
+    const doVencedor = embaralhar(livres.filter(ehDoVencedor), opcoes.aleatorio || Math.random)   // empate na prioridade: sorteio
       .sort((a, b) => opcoes.prioridade(b) - opcoes.prioridade(a));
     const precisa = quantas * tamanho;
 
@@ -349,6 +506,9 @@
     nivelValido,
     nivelDe,
     escolherDuplas,
+    escolherTrios,
+    proximaPartidaModelo2,
+    timesPerdedoresSemJogar,
     gerarDuplasPossiveis,
     totalDeDuplas,
     ordenarListaReferencia,

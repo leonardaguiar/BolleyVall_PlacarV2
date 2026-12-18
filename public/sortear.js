@@ -599,18 +599,16 @@
       if(todas.length<2) throw new Error('Com os filtros atuais não é possível formar duas '+(k===3?'equipes de trio':'duplas')+'. Ajuste o limite de homens por time.');
       const iniciais=selecionarTimesSemSobreposicao(todas,2,k,isMixed);
       if(iniciais.length<2) throw new Error('Não foi possível formar duas equipes sem jogadores repetidos. Ajuste os filtros ou a quantidade de jogadores.');
-      const emQuadra=new Set(iniciais.flatMap(t=>t.map(p=>p.n.toLocaleLowerCase('pt-BR'))));
-      const fora=todas.filter(t=>t.every(p=>!emQuadra.has(p.n.toLocaleLowerCase('pt-BR'))));
-      const preparadas=selecionarTimesSemSobreposicao(fora,Math.min(2,Math.floor(P.filter(p=>!emQuadra.has(p.n.toLocaleLowerCase('pt-BR'))).length/k)),k,isMixed);
-      const nomesIniciais=iniciais.map(nomes), nomesPreparados=preparadas.map(nomes);
+      // F-028: sem times preparados; os próximos times são montados no fim de cada partida
+      const nomesIniciais=iniciais.map(nomes);
       const restantes=todas.filter(t=>!new Set(iniciais.map(chaveTime)).has(chaveTime(t)));
       const listaCompartilhada=[...iniciais,...shuffle(restantes)].map(nomes);
       const total=k===3?P.length*(P.length-1)*(P.length-2)/6:P.length*(P.length-1)/2;
       const permanencia=!(isTrio&&P.length===6);
       const fase={
-        titulo:'Sorteio',modo:'fila',times:[...nomesIniciais,...nomesPreparados],dinamico:true,
-        preparados:nomesPreparados.map((_,i)=>i+2),
-        modelo2:{tamanho:k,jogadores:P.map(p=>({...p})),misto:isMixed,cap:cap,permanencia:permanencia,totalCombinacoes:total,combinacoesCompartilhadas:listaCompartilhada,usadas:[...iniciais,...preparadas].map(chaveTime),usadasPorFormato:{[k]:[...iniciais,...preparadas].map(chaveTime)}}
+        titulo:'Sorteio',modo:'fila',times:nomesIniciais,dinamico:true,
+        preparados:[],
+        modelo2:{tamanho:k,jogadores:P.map(p=>({...p})),misto:isMixed,cap:cap,permanencia:permanencia,totalCombinacoes:total,combinacoesCompartilhadas:listaCompartilhada,usadas:iniciais.map(chaveTime),usadasPorFormato:{[k]:iniciais.map(chaveTime)}}
       };
       plano.fases.push(fase);
       L.push(['h','JOGO 1']);
@@ -618,8 +616,7 @@
       L.push(['model2-header','COMBINAÇÕES POSSÍVEIS (ordem de referência; a fila do app é montada durante os jogos)']);
       listaCompartilhada.forEach((time,i)=>L.push(['q',unit+' '+(i+1)+': '+nm(time)]));
       L.push(['m',total.toLocaleString('pt-BR')+' combinações possíveis. A fila do acompanhamento prioriza quem está há mais tempo sem jogar e tenta evitar repetir formações ainda não usadas.']);
-      if(nomesPreparados.length===1) L.push(['m','Uma equipe futura foi preparada; o adversário será definido quando a partida atual terminar.']);
-      else if(nomesPreparados.length===0) L.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
+      L.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
       if(isTrio) L.push(['m',permanencia?'O trio vencedor permanece por mais uma partida e depois sai da quadra.':'O trio vencedor sai da quadra após a partida.']);
       else L.push(['m','A dupla vencedora permanece por mais uma partida e depois sai da quadra.']);
     }else if(isRotativo){
@@ -691,24 +688,18 @@
     return niveis;
   }
 
-  // Dupla dinâmica · Modelo 2: primeira partida, duplas preparadas e lista de referência
+  // Dupla dinâmica · Modelo 2: primeira partida e lista de referência (F-028: sem duplas preparadas)
   function montarDuplaModelo2(P,isMixed,plano,L,addGame,nomes,nm){
     const iniciais=DuplasModelo2.escolherDuplas({pessoas:P,quantas:2,niveis:plano.niveis,misto:isMixed});
     if(iniciais.length<2) throw new Error('Não foi possível formar duas duplas com os jogadores informados.');
-    const emQuadra=new Set(iniciais.flat());
-    const fora=P.filter(p=>!emQuadra.has(p));
-    const preparadas=DuplasModelo2.escolherDuplas({
-      pessoas:fora, quantas:Math.min(2,Math.floor(fora.length/2)), niveis:plano.niveis, misto:isMixed,
-      usadas:iniciais.map(DuplasModelo2.chaveDupla)
-    });
-    const nomesIniciais=iniciais.map(nomes), nomesPreparados=preparadas.map(nomes);
+    const nomesIniciais=iniciais.map(nomes);
     const possiveis=DuplasModelo2.gerarDuplasPossiveis(P,isMixed).map(nomes);
     const listaCompartilhada=DuplasModelo2.ordenarListaReferencia(possiveis,nomesIniciais).slice(0,2000);
     const total=DuplasModelo2.totalDeDuplas(P,isMixed);
-    const usadas=[...nomesIniciais,...nomesPreparados].map(DuplasModelo2.chaveDupla);
+    const usadas=nomesIniciais.map(DuplasModelo2.chaveDupla);
     plano.fases.push({
-      titulo:'Sorteio',modo:'fila',times:[...nomesIniciais,...nomesPreparados],dinamico:true,
-      preparados:nomesPreparados.map((_,i)=>i+2),
+      titulo:'Sorteio',modo:'fila',times:nomesIniciais,dinamico:true,
+      preparados:[],
       modelo2:{tamanho:2,jogadores:P.map(p=>({...p})),misto:isMixed,cap:null,permanencia:true,totalCombinacoes:total,
         combinacoesCompartilhadas:listaCompartilhada,usadas:usadas,usadasPorFormato:{2:usadas.slice()}}
     });
@@ -717,8 +708,7 @@
     L.push(['model2-header','COMBINAÇÕES POSSÍVEIS (ordem de referência; a fila do app é montada durante os jogos)']);
     listaCompartilhada.forEach((dupla,i)=>L.push(['q','Dupla '+(i+1)+': '+nm(dupla)]));
     L.push(['m',total.toLocaleString('pt-BR')+(isMixed?' duplas mistas possíveis. ':' combinações possíveis. ')+'A fila do acompanhamento coloca primeiro quem está há mais tempo sem jogar e escolhe o parceiro priorizando duplas inéditas, equilíbrio de níveis e quem jogou menos.']);
-    if(nomesPreparados.length===1) L.push(['m','Uma equipe futura foi preparada; o adversário será definido quando a partida atual terminar.']);
-    else if(nomesPreparados.length===0) L.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
+    L.push(['m','As próximas equipes serão definidas quando a partida atual terminar.']);
     L.push(['m','A dupla vencedora permanece por mais uma partida e depois sai da quadra.']);
   }
 
@@ -1458,7 +1448,9 @@
     const phaseIndex = session.state?.faseAtual ?? 0;
     const phase = session.plan?.fases?.[phaseIndex];
     const progress = session.state?.fases?.[phaseIndex];
-    const queue = (progress?.fila || []).slice(0, 2).map(item => {
+    // F-028: no Modelo 2 não há times preparados (salas antigas podem ainda ter alguns na fila: não valem mais)
+    const model2 = !!(phase?.modelo2 || progress?.modelo2);
+    const queue = (model2 ? [] : (progress?.fila || [])).slice(0, 2).map(item => {
       const team = phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`;
       return team + (item.jogou ? ' · já jogou' : '');
     });
@@ -1495,7 +1487,8 @@
     // F-004: mesmas funções do cartão "Top 5 times" do Sortear, para as listas serem idênticas
     const topTeams = Fila.calcularTopTimes(session.state?.historico || []).map(Fila.textoDaLinhaDoTopTimes);
     mostrarVencedorPermaneceCompartilhado(session, phase);
-    preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue, 'Sem times aguardando.');
+    preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue,
+      model2 ? 'Os próximos times serão montados quando a partida atual terminar.' : 'Sem times aguardando.');
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedScores', 'sharedScoresEmpty', scoreRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');

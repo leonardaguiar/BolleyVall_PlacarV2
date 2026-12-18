@@ -193,42 +193,24 @@ function winningPairs(state) {
   return keys;
 }
 
-// Dupla Modelo 2: escolhe as duplas pelas prioridades combinadas (veja duplas-modelo2.js)
-function chooseModel2Pairs(plan, state, people, count, { exclude = [], used = [], mixed = false, opponent = null, forbidden = null } = {}) {
-  const reserved = new Set(exclude.map(playerKey));
-  return DuplasModelo2.escolherDuplas({
-    pessoas: people.filter(person => !reserved.has(playerKey(person.n))),
-    quantas: count,
-    estatisticas: name => state.gestao.stats[playerKey(name)],
-    niveis: plan.niveis,
-    usadas: used,
-    vencedoras: winningPairs(state),
-    misto: mixed,
-    proibidas: forbidden,
-    adversario: opponent
-  });
-}
-
-// F-018: acrescenta em nextTeams (ids) os times que faltam, sem as pessoas do vencedor sempre que possível.
-// Mesma regra de completarSemOVencedorModelo2 em public/fila.js (a regra fica em duplas-modelo2.js).
-function completeWithoutWinner(plan, state, phase, progress, winnerId, nextTeams) {
+// F-028: opções da montagem do Modelo 2 (duplas e trios). A regra fica em public/duplas-modelo2.js
+// (proximaPartidaModelo2), a mesma usada pelo Sortear em public/fila.js (opcoesDaMontagemModelo2).
+function model2Options(plan, state, phase) {
   const model = phase.modelo2;
-  const reserved = nextTeams.flatMap(id => phase.times[id] || []);
-  const reservedKeys = new Set(reserved.map(playerKey));
-  const opponent = nextTeams.length === 1 ? reserved : null;
-  const choose = (people, count, { misto, proibidas }) => (model.tamanho === 2
-    ? chooseModel2Pairs(plan, state, people, count, { mixed: misto, used: model.usadas, opponent, forbidden: proibidas })
-    : chooseTeams(people, model.tamanho, count, { cap: model.cap }, state, { mixed: misto, used: model.usadas, forbidden: proibidas }));
-  const teams = DuplasModelo2.completarSemVencedor({
-    livres: activePlayers(plan, state).filter(person => !reservedKeys.has(playerKey(person.n))),
-    vencedores: phase.times[winnerId] || [],
-    quantas: 2 - nextTeams.length,
-    tamanho: model.tamanho,
+  const size = model.tamanho === 3 ? 3 : 2;
+  const usedByFormat = model.usadasPorFormato || (model.usadasPorFormato = { [size]: (model.usadas || []).slice() });
+  model.usadas = usedByFormat[String(size)] ||= [];
+  return {
+    ativos: activePlayers(plan, state),
+    tamanho: size,
     misto: !!model.misto,
-    prioridade: person => playerPriority(person, state),
-    escolher: choose
-  });
-  teams.forEach(team => nextTeams.push(addRuntimeTeam(phase, progress, team)));
+    cap: size === 3 ? model.cap || null : null,
+    niveis: plan.niveis,
+    estatisticas: name => state.gestao.stats[playerKey(name)],
+    usadas: model.usadas,
+    vencedoras: winningPairs(state),
+    evitarJuntos: DuplasModelo2.timesPerdedoresSemJogar(state.historico)   // quem perdeu e ainda não voltou a jogar
+  };
 }
 
 function addRuntimeTeam(phase, progress, team) {
@@ -272,26 +254,6 @@ function refreshModel2Metadata(plan, phase, state) {
   }
   const progress = state.fases[state.faseAtual];
   if (progress?.modelo2) progress.modelo2 = structuredClone(model);
-}
-
-function replenishModel2(plan, state, phase, progress) {
-  const model = phase.modelo2;
-  if (!model) return;
-  const people = activePlayers(plan, state);
-  const size = model.tamanho;
-  const onCourt = new Set(progress.quadra.flatMap(id => phase.times[id] || []).map(playerKey));
-  const inQueue = new Set(progress.fila.flatMap(item => phase.times[item.id] || []).map(playerKey));
-  const available = people.filter(person => !onCourt.has(playerKey(person.n)) && !inQueue.has(playerKey(person.n)));
-  const room = Math.min(2 - progress.fila.length, Math.floor(available.length / size));
-  if (room < 1) { refreshModel2Metadata(plan, phase, state); return; }
-  const usedByFormat = model.usadasPorFormato || (model.usadasPorFormato = { [size]: (model.usadas || []).slice() });
-  model.usadas = usedByFormat[String(size)] ||= [];
-  const opponent = progress.fila.length === 1 ? (phase.times[progress.fila[0].id] || null) : null;
-  const teams = size === 2
-    ? chooseModel2Pairs(plan, state, available, room, { mixed: model.misto, used: model.usadas, opponent })
-    : chooseTeams(available, size, room, { cap: model.cap }, state, { mixed: model.misto, used: model.usadas });
-  teams.forEach(team => progress.fila.push({ id: addRuntimeTeam(phase, progress, team), jogou: false }));
-  refreshModel2Metadata(plan, phase, state);
 }
 
 function getTwoCompatible(progress, phase, againstId = null) {
@@ -363,16 +325,15 @@ function rebuildAfterRosterChange(plan, state, phase, progress, redrawCourt = fa
     }
     // a permanência do vencedor não é mais gravada aqui: vem de winnerStays (configuração única)
     if (redrawCourt) {
-      const teams = model2.tamanho === 2
-        ? chooseModel2Pairs(plan, state, people, 2, { mixed: model2.misto, used: model2.usadas || [] })
-        : chooseTeams(people, model2.tamanho, 2, { cap: model2.cap }, state, { mixed: model2.misto, used: model2.usadas || [] });
-      if (teams.length < 2) { progress.bloqueada = true; return; }
+      // F-028: quadra refeita (troca de formato ou falta de gente): 2 times entre todos os ativos
+      const teams = DuplasModelo2.proximaPartidaModelo2({ ...model2Options(plan, state, phase), caso: 'novoFormato' });
+      if (!teams) { progress.bloqueada = true; refreshModel2Metadata(plan, phase, state); return; }
       progress.quadra = teams.map(team => addRuntimeTeam(phase, progress, team));
       progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
       progress.bloqueada = false;
     }
     if (people.length >= model2.tamanho * 2 && progress.quadra.every(id => (phase.times[id] || []).length === model2.tamanho)) progress.bloqueada = false;
-    replenishModel2(plan, state, phase, progress);
+    refreshModel2Metadata(plan, phase, state);   // F-028: a fila fica vazia (pote de pessoas)
     return;
   }
   if (rotating) {
@@ -609,48 +570,31 @@ function finishLocalMatch(next, phase, progress, winnerSide) {
         ? 'O formato foi atualizado, mas não foi possível montar as próximas equipes.'
         : 'A próxima partida já foi refeita em ' + (nextSize === 3 ? 'trios.' : 'duplas.');
     } else {
+      // F-028: o time que entra é montado agora, com o pote de pessoas (mesma regra de
+      // atualizarFilaModelo2DepoisDoJogo em public/fila.js; a regra fica em duplas-modelo2.js)
       const stays = winnerStays(next.plan, state, phase) && Number(progress.sequencia[winnerId] || 1) < 2;
-      const prepared = progress.fila.map(item => item.id);
       progress.fila = [];
-      if (stays) {
-        let challenger = prepared.shift();
-        if (challenger === undefined) {
-          const winnerNames = phase.times[winnerId] || [];
-          const team = size === 2
-            ? chooseModel2Pairs(next.plan, state, activePlayers(next.plan, state), 1, { exclude: winnerNames, mixed: model.misto, used: model.usadas, opponent: winnerNames })
-            : chooseTeams(activePlayers(next.plan, state), size, 1, { cap: model.cap }, state, { exclude: winnerNames, mixed: model.misto, used: model.usadas });
-          if (team.length) challenger = addRuntimeTeam(phase, progress, team[0]);
-        }
-        if (challenger !== undefined) {
-          progress.quadra = [winnerId, challenger];
-          progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
-          progress.sequencia[challenger] = 1;
-          prepared.forEach(id => progress.fila.push({ id, jogou: false }));
-        } else progress.bloqueada = true;
+      const entering = DuplasModelo2.proximaPartidaModelo2({
+        ...model2Options(next.plan, state, phase),
+        caso: stays ? 'fica' : 'sai',
+        vencedor: (phase.times[winnerId] || []).slice(),
+        perdedor: (phase.times[loserId] || []).slice()
+      });
+      if (!entering) {
+        progress.bloqueada = true;
+        state.gestao.mensagem = 'Não foi possível formar duas equipes para a próxima partida. Reative ou adicione participantes para continuar.';
+      } else if (stays) {
+        const challenger = addRuntimeTeam(phase, progress, entering[0]);
+        progress.quadra = [winnerId, challenger];
+        progress.sequencia[winnerId] = Number(progress.sequencia[winnerId] || 1) + 1;
+        progress.sequencia[challenger] = 1;
+        progress.bloqueada = false;
       } else {
-        let nextTeams = prepared.slice(0, 2);
-        // F-018: o vencedor tem de sair; o que falta é montado sem as pessoas dele
-        if (nextTeams.length < 2) completeWithoutWinner(next.plan, state, phase, progress, winnerId, nextTeams);
-        while (nextTeams.length < 2) {
-          const reserved = nextTeams.flatMap(id => phase.times[id] || []);
-          const opponent = nextTeams.length === 1 ? reserved : null;
-          const chosen = size === 2
-            ? chooseModel2Pairs(next.plan, state, activePlayers(next.plan, state), 2 - nextTeams.length, { exclude: reserved, mixed: model.misto, used: model.usadas, opponent })
-            : chooseTeams(activePlayers(next.plan, state), size, 2 - nextTeams.length, { cap: model.cap }, state, { exclude: reserved, mixed: model.misto, used: model.usadas });
-          if (!chosen.length) break;
-          const before = nextTeams.length;
-          chosen.forEach(team => nextTeams.push(addRuntimeTeam(phase, progress, team)));
-          if (nextTeams.length === before) break;
-        }
-        if (nextTeams.length < 2) progress.bloqueada = true;
-        else {
-          progress.quadra = nextTeams.slice(0, 2);
-          progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
-          prepared.slice(2).forEach(id => progress.fila.push({ id, jogou: false }));
-          progress.bloqueada = false;
-        }
+        progress.quadra = entering.map(team => addRuntimeTeam(phase, progress, team));
+        progress.quadra.forEach(id => { progress.sequencia[id] = 1; });
+        progress.bloqueada = false;
       }
-      replenishModel2(next.plan, state, phase, progress);
+      refreshModel2Metadata(next.plan, phase, state);
     }
   } else if (rotating?.modo === 'reservas') {
     const people = activePlayers(next.plan, state);
@@ -791,7 +735,8 @@ function projectLocalCommand(session, type, data) {
     }
   } else if (type === 'participant.reactivate' && plan.participantes?.some(person => playerKey(person.n) === playerKey(data.name))) {
     state.gestao.ausentes = state.gestao.ausentes.filter(name => playerKey(name) !== playerKey(data.name));
-    const stats = state.gestao.stats[playerKey(data.name)]; if (stats) stats.espera = 0;
+    // F-028: no Modelo 2 a pessoa volta com a espera que tinha (congelada); nos outros modos zera
+    const stats = state.gestao.stats[playerKey(data.name)]; if (stats && !phase.modelo2) stats.espera = 0;
     rebuildAfterRosterChange(plan, state, phase, progress, false);
     state.gestao.mensagem = 'Participante reativado para os próximos sorteios.';
   } else if (type === 'participant.add' && typeof data.name === 'string' && data.name.trim()
@@ -1250,7 +1195,9 @@ export default function SharedSessionPage() {
   const seconds = baseSeconds + (Number.isFinite(startedAt) ? Math.max(0, Math.floor((clockNow - startedAt) / 1000)) : 0);
   const minutesText = String(Math.floor(seconds / 60)).padStart(2, '0');
   const secondsText = String(seconds % 60).padStart(2, '0');
-  const queue = (progress?.fila || []).slice(0, 2).map(item => ({
+  // F-028: no Modelo 2 não há times preparados (salas antigas podem ainda ter alguns na fila: não valem mais)
+  const isModel2 = !!(phase?.modelo2 || progress?.modelo2);
+  const queue = (isModel2 ? [] : (progress?.fila || [])).slice(0, 2).map(item => ({
     id: item.id,
     name: phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`,
     played: !!item.jogou
@@ -1519,7 +1466,7 @@ export default function SharedSessionPage() {
         <div className="shared-progress-content">
           <section>
             <h2>Fila</h2>
-            {queue.length ? <ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>Sem times aguardando.</p>}
+            {queue.length ? <ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>{isModel2 ? 'Os próximos times serão montados quando a partida atual terminar.' : 'Sem times aguardando.'}</p>}
             {session.state?.gestao?.mensagem && <p className="shared-room-status" role="status">{session.state.gestao.mensagem}</p>}
           </section>
           {session.role === 'organizer' && <section className="shared-organizer-actions">

@@ -150,12 +150,12 @@ test('Trio Modelo 2, 24 pessoas: acima de 2.000 composições é recusado', () =
   }));
 
 for (const [modo, n] of [['dupla-modelo2', 9], ['trio-modelo2', 10]]) {
-  test((modo === 'trio-modelo2' ? 'Trio' : 'Dupla') + ' Modelo 2, ' + n + ' pessoas: até dois times preparados; troca de formato vale a partir da próxima partida', () =>
+  test((modo === 'trio-modelo2' ? 'Trio' : 'Dupla') + ' Modelo 2, ' + n + ' pessoas: nenhum time preparado (F-028); troca de formato vale a partir da próxima partida', () =>
     comSortear(async s => {
       assert.ok((await s.sortear({ modo, pessoas: pessoas(n) })).ok);
       let q = s.consulta();
       const tamanho = q.plano.tamanho;
-      assert.ok(q.fase.fila.length <= 2);
+      assert.equal(q.fase.fila.length, 0);
       const quadraAntes = q.quadra;
       s.trocarFormato();
       q = s.consulta();
@@ -165,6 +165,6 @@ for (const [modo, n] of [['dupla-modelo2', 9], ['trio-modelo2', 10]]) {
       q = s.consulta();
       const novo = tamanho === 2 ? 3 : 2;
       assert.ok(q.quadra.every(id => q.times[id].length === novo), 'a próxima partida já no formato novo');
-      assert.ok(q.fase.fila.length <= 2);
+      assert.equal(q.fase.fila.length, 0);
     }));
 }

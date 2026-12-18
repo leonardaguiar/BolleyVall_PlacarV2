@@ -21,7 +21,8 @@ export const NOMES_DAS_REGRAS = {
   30: 'Regra 30 · uma partida, um sorteio (F-007)',
   31: 'Regra 31 · Desfazer volta exatamente',
   32: 'Regra 32 · link do andamento remonta igual',
-  33: 'Regra 33 · sem travar e sem erro inesperado'
+  33: 'Regra 33 · sem travar e sem erro inesperado',
+  34: 'Regra 34 · Modelo 2 com pote de pessoas (F-028)'
 };
 
 const TIPOS_FIXOS = ['dupla-fixa', 'trio-fixo'];
@@ -113,6 +114,11 @@ export function conferirEstado(salvo, ctx) {
       v.push(violacao(21, 'ausente só na partida em que ficou ausente', chave + ' está numa partida montada depois da ausência'));
     }
   });
+
+  // 34 (F-028): no Modelo 2 não há times preparados na fila
+  if (TIPOS_MODELO2.includes(q.tipo) && fase.fila.length) {
+    v.push(violacao(34, 'fila de times vazia no Modelo 2', fase.fila.length + ' time(s) preparado(s)'));
+  }
 
   // 22: times completos
   if (!fase.bloqueada && dados.modo === 'fila') {
@@ -209,6 +215,10 @@ export function conferirMudanca(antes, depois, passo, ctx) {
   // 23: permanência do vencedor
   if (encerrou && semReconstrucao) v.push(...conferirPermanencia(a, d, passo, ctx, antes));
 
+  // 34 (F-028): no Modelo 2, o time que perdeu não volta junto e a espera de quem está ausente fica congelada
+  if (encerrou && semReconstrucao && TIPOS_MODELO2.includes(a.tipo)) v.push(...conferirPerdedorSeparadoModelo2(a, d, passo, antes));
+  if (TIPOS_MODELO2.includes(a.tipo) && TIPOS_MODELO2.includes(d.tipo)) v.push(...conferirEsperaDosAusentes(a, d, passo));
+
   // 24 e 25: perdedor no fim; nos fixos, entram os primeiros da fila
   if (encerrou && semReconstrucao && !TIPOS_MODELO2.includes(a.tipo) && !(a.dados.rotativo && a.dados.rotativo.modo === 'reservas')) {
     const W = passo.idVencedor, L = a.quadra[0] === W ? a.quadra[1] : a.quadra[0];
@@ -293,6 +303,34 @@ function conferirPessoasDoVencedorModelo2(a, d, W, motivo, antes) {
     return [violacao(23, esperado('formação vencedora fora da partida seguinte'), obtido)];
   }
   return [];
+}
+
+// F-028: o time que perdeu não volta inteiro na partida seguinte quando havia outra pessoa para entrar
+// (alguém ativo fora do vencedor e do perdedor). Sem misto e sem limite de homens, para a conferência ser exata.
+function conferirPerdedorSeparadoModelo2(a, d, passo, antes) {
+  if (antes.plano.configuracao?.misto) return [];
+  if (a.plano.tamanho === 3 && a.fase.modelo2?.cap) return [];
+  const W = passo.idVencedor, L = a.quadra[0] === W ? a.quadra[1] : a.quadra[0];
+  const times = timesComDonos(antes);
+  const perdedor = times[L] || [], vencedor = times[W] || [];
+  if (!perdedor.length || perdedor.some(n => a.ausentes.has(chavePessoa(n)))) return [];
+  const ocupados = new Set([...perdedor, ...vencedor].map(chavePessoa));
+  if (!a.ativos.some(p => !ocupados.has(chavePessoa(p.n)))) return [];   // sem alternativa
+  if (!d.quadra.some(id => assinatura(d.times[id] || []) === assinatura(perdedor))) return [];
+  return [violacao(34, 'o time que perdeu (' + perdedor.join(' + ') + ') separado na partida seguinte',
+    'partida seguinte: ' + d.quadra.map(id => (d.times[id] || []).join(' + ')).join(' x '))];
+}
+
+// F-028: no Modelo 2 a espera de quem está ausente não muda; ao ser reativada, a pessoa volta com a mesma espera
+function conferirEsperaDosAusentes(a, d, passo) {
+  if (passo.tipo === 'desfazer') return [];
+  const v = [];
+  const statsA = a.estado.gestao?.stats || {}, statsD = d.estado.gestao?.stats || {};
+  a.ausentes.forEach(chave => {
+    const antes = statsA[chave]?.espera ?? 0, depois = statsD[chave]?.espera ?? 0;
+    if (antes !== depois) v.push(violacao(34, 'espera de ' + chave + ' congelada (' + antes + ') enquanto ausente e na reativação', String(depois) + ' depois de "' + passo.tipo + '"'));
+  });
+  return v;
 }
 
 // havia os times que faltam (além dos preparados), dentro do limite de homens, só com gente fora do vencedor?
