@@ -6,6 +6,8 @@ import SyncManager from '../../sync-manager.jsx';
 import { readSharedSession, updateSharedSession } from '../../../lib/client/shared-session-storage.js';
 // Regras da Dupla Modelo 2, as mesmas usadas pela tela Sortear (public/duplas-modelo2.js)
 import DuplasModelo2 from '../../../public/duplas-modelo2.js';
+// Mantém a tela acesa (Wake Lock, com vídeo mudo para iPhone sem a API)
+import TelaAcesa from '../../../public/tela-acesa.js';
 
 const NETWORK_TIMEOUT_MS = 8000;
 // F-011: tempo máximo esperando o servidor liberar o controle ao sair da sala
@@ -1281,39 +1283,10 @@ export default function SharedSessionPage() {
     return () => clearInterval(timer);
   }, [score.running, score.startedAt]);
 
+  // Tela acesa enquanto a sala está aberta (F-025; regras em public/tela-acesa.js)
   useEffect(() => {
-    let active = true;
-    let wakeLock = null;
-    let requesting = false;
-    const requestWakeLock = async () => {
-      if (!active || requesting || document.visibilityState !== 'visible' || !('wakeLock' in navigator) || (wakeLock && !wakeLock.released)) return;
-      requesting = true;
-      try {
-        const lock = await navigator.wakeLock.request('screen');
-        if (!active) {
-          await lock.release();
-          return;
-        }
-        wakeLock = lock;
-        lock.addEventListener('release', () => {
-          if (wakeLock === lock) {
-            wakeLock = null;
-            if (active && document.visibilityState === 'visible') setTimeout(() => void requestWakeLock(), 0);
-          }
-        }, { once: true });
-      } catch { /* API indisponível ou bloqueada pelo navegador/dispositivo */ }
-      finally { requesting = false; }
-    };
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') void requestWakeLock();
-    };
-    void requestWakeLock();
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    return () => {
-      active = false;
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (wakeLock && !wakeLock.released) void wakeLock.release();
-    };
+    TelaAcesa.iniciar();
+    return () => TelaAcesa.parar();
   }, []);
 
   async function sendCommand(type, data = {}) {

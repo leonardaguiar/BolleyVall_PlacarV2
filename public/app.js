@@ -8,17 +8,8 @@
   window.addEventListener('orientationchange', ()=> setTimeout(syncSize,50));
   if(window.visualViewport){ window.visualViewport.addEventListener('resize', syncSize); }
 
-  let wakeLock = null;
-  async function requestWakeLock(){
-    try{
-      if('wakeLock' in navigator){ wakeLock = await navigator.wakeLock.request('screen'); }
-    }catch(e){ /* not supported / denied */ }
-  }
-  requestWakeLock();
-  document.addEventListener('visibilitychange', ()=>{
-    if(document.visibilityState === 'visible') requestWakeLock();
-  });
-  document.addEventListener('pointerdown', ()=>{ if(!wakeLock) requestWakeLock(); }, {passive:true});
+  // Tela acesa (F-025): regras em tela-acesa.js, carregado antes deste arquivo.
+  if(window.TelaAcesa) window.TelaAcesa.iniciar();
 
   const state = { a:0, b:0, seconds:0, running:false };
   let timerInterval = null;
