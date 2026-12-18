@@ -1460,6 +1460,11 @@ export default function SharedSessionPage() {
               ? `Sem comunicação há 1 minuto · controle pode ser assumido (${control.holderRole === 'operator' ? 'operador' : 'organizador'})`
               : `Controle em uso por ${control.holderRole === 'operator' ? 'operador' : 'organizador'} em outro aparelho`
             : 'Controle livre';
+  // F-026: botão de controle da barra do organizador (no máximo um: Assumir ou Recuperar).
+  // Assumir quando o controle está livre ou sem sinal há 1 minuto; Recuperar quando outro aparelho está ativo.
+  const organizerBarControlAction = session?.status !== 'active' || !control || control.ownedByThisDevice
+    ? null
+    : !control.held || control.takeoverAvailable ? 'claim' : 'recover';
 
   if (error || !session) {
     return <main className="shared-page">
@@ -1543,6 +1548,11 @@ export default function SharedSessionPage() {
         <span className="shared-control-state">Organizador</span>
         {session.status === 'active' && control?.ownedByThisDevice && (
           <button type="button" disabled={connection !== 'connected' || controlBusy} onClick={() => controlAction('release')}>Liberar controle</button>
+        )}
+        {organizerBarControlAction && (
+          <button type="button" disabled={connection !== 'connected' || controlBusy || !accessToken || !deviceId} onClick={() => controlAction(organizerBarControlAction)}>
+            {organizerBarControlAction === 'claim' ? 'Assumir controle' : 'Recuperar controle'}
+          </button>
         )}
         <SyncManager roomId={id} autoOpen triggerClassName="shared-links-launch" />
         <button type="button" className="shared-leave-button" disabled={leaving} onClick={askLeaveRoom}>Sair</button>
