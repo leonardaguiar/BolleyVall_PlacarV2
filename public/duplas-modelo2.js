@@ -28,6 +28,9 @@
 // monta os times que faltam sem as pessoas dele (ou com o mínimo delas, se não houver gente).
 //
 // Aleatoriedade: opcoes.aleatorio (padrão Math.random), para os testes poderem repetir uma escolha.
+//
+// F-029: previaModelo2 (com entradaDaPreviaModelo2) calcula os 3 times mais prováveis de entrar na próxima
+// partida, sem gravar nada; a mesma entrada dá a mesma prévia no Sortear, na sala e no visualizador.
 (function (raiz, fabrica) {
   const modulo = fabrica();
   if (typeof module === 'object' && module.exports) module.exports = modulo;
@@ -324,6 +327,261 @@
     return completo(montar(ativos, 2), 2);
   }
 
+  // ---------- F-029: prévia dos próximos times ----------
+  // A prévia só informa: nada é gravado no estado (fica fora do Desfazer, do link e do snapshot da sala).
+  // Para cada resultado possível da partida em quadra (vence o time 1 / vence o time 2), aplica o fim da
+  // partida numa cópia e roda proximaPartidaModelo2 várias vezes com um sorteio de semente fixa. Os times
+  // que mais aparecem formam a prévia. A semente vem do hash da entrada: mesma entrada, mesma prévia em
+  // qualquer aparelho e em qualquer redesenho (placar e cronômetro não entram, então pontos não a mudam).
+  // Nas telas, a prévia não é prioridade: pedirPreviaModelo2 calcula em segundo plano, em pedaços curtos, e a
+  // tela mostra "Prévia sendo calculada…" até terminar (o toque em "Venceu" etc. não espera por ela).
+
+  const REPETICOES_DA_PREVIA = 40;   // por resultado possível
+  const TIMES_NA_PREVIA = 3;
+  const PREVIAS_GUARDADAS = 4;       // últimos cálculos em memória (ex.: Desfazer volta a uma entrada já vista)
+  const FATIA_DA_PREVIA_MS = 8;      // tempo máximo de cada pedaço do cálculo em segundo plano
+  const ESPERA_ANTES_DA_PREVIA_MS = 30;   // dá tempo de a tela se redesenhar antes do primeiro pedaço
+
+  // djb2, o mesmo hash da assinatura do sorteio em fila.js
+  function hashTexto(texto) {
+    let hash = 5381;
+    for (let i = 0; i < texto.length; i++) hash = ((hash << 5) + hash + texto.charCodeAt(i)) >>> 0;
+    return hash;
+  }
+
+  // mulberry32: números entre 0 e 1, sempre a mesma sequência para a mesma semente
+  function geradorComSemente(semente) {
+    let estado = semente >>> 0;
+    return () => {
+      estado = (estado + 0x6D2B79F5) >>> 0;
+      let t = estado;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Duplas que já venceram (regra 7 do funil); partida cancelada não conta. Igual a duplasVencedoras em fila.js.
+  function duplasVencedorasDoHistorico(historico) {
+    const chaves = [];
+    (historico || []).forEach(jogo => {
+      if (!jogo || jogo.cancelada || !Array.isArray(jogo.vencedores) || jogo.vencedores.length !== 2) return;
+      const chave = chaveDupla(jogo.vencedores);
+      if (!chaves.includes(chave)) chaves.push(chave);
+    });
+    return chaves;
+  }
+
+  // Monta a entrada da prévia a partir do plano e do andamento (os mesmos do snapshot da sala), sem alterá-los.
+  // devolverVagas(times, vagas, ausentes, quadra): põe os donos de volta nas vagas de "times" (cópia), F-002.
+  // É aplicarDonosNasVagas em fila.js e returnSlotsToOwners em app/s/[id]/page.jsx (regras iguais).
+  // Devolve null quando a fase atual não é do Modelo 2.
+  function entradaDaPreviaModelo2(plano, estado, devolverVagas) {
+    const indice = estado?.faseAtual ?? 0;
+    const dados = plano?.fases?.[indice], progresso = estado?.fases?.[indice];
+    const modelo = progresso?.modelo2 || dados?.modelo2;
+    if (!modelo || !dados || !progresso) return null;
+    const gestao = estado.gestao || {};
+    const ausentes = (gestao.ausentes || []).map(chavePessoa);
+    const participantes = (Array.isArray(plano.participantes) ? plano.participantes : modelo.jogadores || [])
+      .map(p => ({ n: p.n, g: p.g || null }));
+    const stats = {}, niveis = {};
+    participantes.forEach(p => {
+      const chave = chavePessoa(p.n), stat = gestao.stats?.[chave];
+      stats[chave] = { espera: Number(stat?.espera) || 0, partidas: Number(stat?.partidas) || 0 };
+      if (plano.niveis && plano.niveis[chave] !== undefined) niveis[chave] = nivelValido(plano.niveis[chave]);
+    });
+
+    const quadraIds = Array.isArray(progresso.quadra) ? progresso.quadra : [];
+    const times = (dados.times || []).map(time => (Array.isArray(time) ? time.slice() : time));
+    const quadraAntes = quadraIds.map(id => (Array.isArray(times[id]) ? times[id].slice() : []));
+    const vagas = progresso.vagasTemporarias && typeof progresso.vagasTemporarias === 'object' ? progresso.vagasTemporarias : null;
+    if (vagas && devolverVagas) devolverVagas(times, vagas, new Set(ausentes), quadraIds);
+    const quadra = quadraIds.map(id => (Array.isArray(times[id]) ? times[id].slice() : []));
+
+    // troca de formato pendente: na sala fica em gestao ('trios' | 'duplas'); no aparelho, na fase
+    const pendenteFase = progresso.mudancaFormatoPendente;
+    const tamanhoProximo = gestao.mudancaFormatoPendente
+      ? (gestao.mudancaFormatoPendente === 'trios' ? 3 : 2)
+      : (pendenteFase && typeof pendenteFase === 'object' ? (pendenteFase.tamanho === 3 ? 3 : 2) : null);
+    const tamanho = modelo.tamanho === 3 ? 3 : 2;
+    const usadasPorFormato = {};
+    [2, 3].forEach(t => {
+      const lista = modelo.usadasPorFormato?.[String(t)] || (t === tamanho ? modelo.usadas : null);
+      usadasPorFormato[t] = Array.isArray(lista) ? lista.slice() : [];
+    });
+
+    return {
+      participantes,
+      ausentes,
+      stats,
+      niveis,
+      quadraAntes,
+      quadra,
+      sequencias: quadraIds.map(id => Number(progresso.sequencia?.[id]) || 1),
+      permanece: plano.configuracao?.vencedorPermanece !== false,
+      tamanho,
+      tamanhoProximo,
+      misto: !!modelo.misto,
+      cap: modelo.cap || null,
+      capConfiguracao: plano.configuracao?.cap || null,
+      usadasPorFormato,
+      vencedoras: duplasVencedorasDoHistorico(estado.historico),
+      perdedoresSemJogar: timesPerdedoresSemJogar(estado.historico),
+      bloqueada: !!progresso.bloqueada
+    };
+  }
+
+  // Simula um resultado (lado que vence: 0 ou 1) e devolve as opções de proximaPartidaModelo2, ou null.
+  // Mesma ordem do fim de partida em fila.js (registrar resultado) e em finishLocalMatch (sala).
+  function opcoesDoResultado(entrada, lado, ativos, tamanhoProximo, aleatorio) {
+    const ausentes = new Set(entrada.ausentes);
+    const presentes = nomes => nomes.filter(nome => !ausentes.has(chavePessoa(nome)));
+
+    // espera: quem estava em quadra zera e soma uma partida; quem estava fora (e não ausente) soma 1
+    const emQuadra = new Set(entrada.quadraAntes.flat().map(chavePessoa));
+    const stats = {};
+    ativos.forEach(p => {
+      const chave = chavePessoa(p.n), stat = entrada.stats[chave] || { espera: 0, partidas: 0 };
+      stats[chave] = emQuadra.has(chave) ? { espera: 0, partidas: stat.partidas + 1 } : { espera: stat.espera + 1, partidas: stat.partidas };
+    });
+
+    // a partida simulada entra no "histórico": dupla vencedora e time que perdeu sem voltar a jogar
+    const vencedores = presentes(entrada.quadraAntes[lado]), perdedores = presentes(entrada.quadraAntes[1 - lado]);
+    const jogaram = new Set([...vencedores, ...perdedores].map(chavePessoa));
+    const evitarJuntos = entrada.perdedoresSemJogar.filter(chave => chave.split('|').every(pessoa => !jogaram.has(pessoa)));
+    if (perdedores.length > 1) evitarJuntos.unshift(chaveDupla(perdedores));
+    const vencedoras = entrada.vencedoras.concat(vencedores.length === 2 ? [chaveDupla(vencedores)] : []);
+
+    // as formações da quadra passam a contar como usadas no formato atual
+    const usadasAtual = entrada.usadasPorFormato[entrada.tamanho].concat(entrada.quadra.filter(t => t.length).map(chaveDupla));
+    let caso, tamanho, usadas, cap;
+    if (tamanhoProximo) {
+      caso = 'novoFormato';
+      tamanho = tamanhoProximo;
+      usadas = tamanho === entrada.tamanho ? usadasAtual : entrada.usadasPorFormato[tamanho];
+      cap = tamanho === 3 ? (tamanho === entrada.tamanho ? entrada.cap : entrada.capConfiguracao) : null;
+    } else {
+      // trio com exatamente 6 pessoas ativas: o vencedor sempre sai
+      const permanece = entrada.permanece && !(entrada.tamanho === 3 && ativos.length === 6) && entrada.sequencias[lado] < 2;
+      caso = permanece ? 'fica' : 'sai';
+      tamanho = entrada.tamanho;
+      usadas = usadasAtual;
+      cap = tamanho === 3 ? entrada.cap : null;
+    }
+    return {
+      ativos, caso, tamanho, cap, aleatorio, evitarJuntos, vencedoras, usadas,
+      vencedor: entrada.quadra[lado], perdedor: entrada.quadra[1 - lado],
+      misto: entrada.misto, niveis: entrada.niveis,
+      estatisticas: nome => stats[chavePessoa(nome)]
+    };
+  }
+
+  // O cálculo em passos: cada "yield" é uma rodada de proximaPartidaModelo2. Rodado de uma vez (previaModelo2)
+  // ou em pedaços (pedirPreviaModelo2), dá o mesmo resultado: a sequência do sorteio com semente é a mesma.
+  function* passosDaPrevia(entrada, semente) {
+    const ausentes = new Set(entrada.ausentes);
+    const ativos = entrada.participantes.filter(p => !ausentes.has(chavePessoa(p.n)));
+    // troca para trios sem 6 pessoas ativas: a próxima partida continua em duplas (como reconstruirFila)
+    const tamanhoProximo = entrada.tamanhoProximo === 3 && ativos.length < 6 ? 2 : entrada.tamanhoProximo;
+    const saida = { tamanho: tamanhoProximo || entrada.tamanho, times: [] };
+    const quadraValida = entrada.quadra.length === 2 && entrada.quadra.every(time => time.length);
+    if (entrada.bloqueada || !quadraValida || ativos.length < 4) return saida;
+
+    const aleatorio = geradorComSemente(semente);
+    const contagem = new Map();   // chave do time -> { time, vezes, ordem }
+    for (const lado of [0, 1]) {
+      const opcoes = opcoesDoResultado(entrada, lado, ativos, tamanhoProximo, aleatorio);
+      for (let i = 0; i < REPETICOES_DA_PREVIA; i++) {
+        const entram = proximaPartidaModelo2(opcoes);
+        (entram || []).forEach(time => {
+          const chave = chaveDupla(time);
+          const item = contagem.get(chave) || { time: time.map(nomeDe), vezes: 0, ordem: contagem.size };
+          item.vezes++;
+          contagem.set(chave, item);
+        });
+        yield;
+      }
+    }
+    saida.times = [...contagem.values()]
+      .sort((a, b) => b.vezes - a.vezes || a.ordem - b.ordem)
+      .slice(0, TIMES_NA_PREVIA)
+      .map(item => item.time);
+    return saida;
+  }
+
+  // últimos cálculos, em memória (fora do estado): redesenhos com a mesma entrada não recalculam
+  let previasGuardadas = [];   // [{ chave, resultado }], o mais recente primeiro
+  const copiarPrevia = previa => ({ tamanho: previa.tamanho, times: previa.times.map(time => time.slice()) });
+  const previaGuardada = chave => previasGuardadas.find(item => item.chave === chave)?.resultado || null;
+  function guardarPrevia(chave, resultado) {
+    previasGuardadas = [{ chave, resultado }].concat(previasGuardadas.filter(item => item.chave !== chave)).slice(0, PREVIAS_GUARDADAS);
+  }
+
+  // Cálculo inteiro, de uma vez (testes e comparação). entrada: a de entradaDaPreviaModelo2. Devolve
+  // { tamanho, times: [[nomes], ...] } com até 3 times, do mais provável para o menos provável (times vazios:
+  // nenhum time possível), ou null se a entrada for null.
+  function previaModelo2(entrada) {
+    if (!entrada) return null;
+    const chave = JSON.stringify(entrada);
+    if (!previaGuardada(chave)) {
+      const passos = passosDaPrevia(entrada, hashTexto(chave));
+      let passo;
+      do { passo = passos.next(); } while (!passo.done);
+      guardarPrevia(chave, passo.value);
+    }
+    return copiarPrevia(previaGuardada(chave));
+  }
+
+  // ---- cálculo em segundo plano (telas) ----
+  // Um cálculo por página. Pedir outra entrada interrompe o que está em andamento (o resultado dele nunca
+  // aparece) e começa um novo; pedir a mesma entrada de novo (ex.: redesenho do cronômetro) não reinicia nada.
+  let calculoEmAndamento = null;   // { chave, passos, avisos: [funções] }
+  const relogioDaPrevia = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+
+  function rodarPedacoDaPrevia(calculo) {
+    if (calculoEmAndamento !== calculo) return;   // interrompido por uma entrada mais nova
+    const limite = relogioDaPrevia() + FATIA_DA_PREVIA_MS;
+    let passo;
+    do { passo = calculo.passos.next(); } while (!passo.done && relogioDaPrevia() < limite);
+    if (!passo.done) { setTimeout(() => rodarPedacoDaPrevia(calculo), 0); return; }
+    calculoEmAndamento = null;
+    guardarPrevia(calculo.chave, passo.value);
+    calculo.avisos.forEach(avisar => { try { avisar(); } catch (erro) { console.error(erro); } });
+  }
+
+  // Para as telas. Devolve a prévia se já estiver calculada para esta entrada (ou null se a entrada for null).
+  // Se não estiver, devolve undefined ("Prévia sendo calculada…"), calcula em segundo plano e chama
+  // aoTerminar() quando terminar; a tela então desenha de novo e pede outra vez (já calculada).
+  function pedirPreviaModelo2(entrada, aoTerminar) {
+    if (!entrada) return null;
+    const chave = JSON.stringify(entrada);
+    const pronta = previaGuardada(chave);
+    if (pronta) return copiarPrevia(pronta);
+    if (!calculoEmAndamento || calculoEmAndamento.chave !== chave) {
+      const calculo = { chave, passos: passosDaPrevia(entrada, hashTexto(chave)), avisos: [] };
+      calculoEmAndamento = calculo;
+      setTimeout(() => rodarPedacoDaPrevia(calculo), ESPERA_ANTES_DA_PREVIA_MS);
+    }
+    if (typeof aoTerminar === 'function' && !calculoEmAndamento.avisos.includes(aoTerminar)) calculoEmAndamento.avisos.push(aoTerminar);
+    return undefined;
+  }
+
+  // textos da prévia, os mesmos no Sortear, no resumo do visualizador e no placar da sala
+  const TEXTOS_DA_PREVIA = {
+    titulo: 'Próximos times · prévia',
+    aviso: 'Prévia — pode mudar com o resultado da partida e com ausências.',
+    vazia: 'Sem times possíveis para a próxima partida.',
+    calculando: 'Prévia sendo calculada…'
+  };
+
+  // "Dupla: Ana + Bia" / "Trio: Ana + Bia + Caio", uma linha por time da prévia
+  function linhasDaPrevia(previa) {
+    if (!previa) return [];
+    const unidade = previa.tamanho === 3 ? 'Trio' : 'Dupla';
+    return previa.times.map(time => unidade + ': ' + time.join(' + '));
+  }
+
   // ---------- lista de referência ----------
 
   // Todas as duplas possíveis; com misto, só as mistas. Limite de 2.000.
@@ -509,6 +767,11 @@
     escolherTrios,
     proximaPartidaModelo2,
     timesPerdedoresSemJogar,
+    entradaDaPreviaModelo2,
+    previaModelo2,
+    pedirPreviaModelo2,
+    linhasDaPrevia,
+    TEXTOS_DA_PREVIA,
     gerarDuplasPossiveis,
     totalDeDuplas,
     ordenarListaReferencia,

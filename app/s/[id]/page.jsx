@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import SyncManager from '../../sync-manager.jsx';
 import { readSharedSession, updateSharedSession } from '../../../lib/client/shared-session-storage.js';
@@ -437,6 +437,14 @@ function returnSlotsToOwners(phase, progress, state) {
   }
   delete progress.vagasTemporarias;
   delete progress.substituicoes;
+}
+
+// F-029: entrada da prévia dos próximos times do Modelo 2 (regras em public/duplas-modelo2.js, as mesmas de
+// Fila.pedirPreviaModelo2 no Sortear). Só lê o snapshot: as vagas voltam aos donos numa cópia dos times.
+function model2PreviewInputOf(plan, state) {
+  const slotsBackToOwners = (times, slots, absentKeys, court) =>
+    returnSlotsToOwners({ times }, { vagasTemporarias: slots, quadra: court }, { gestao: { ausentes: [...absentKeys] } });
+  return DuplasModelo2.entradaDaPreviaModelo2(plan, state, slotsBackToOwners);
 }
 
 // F-003: modo, rodadas e formato da partida (mesma regra de recordDetails no servidor e
@@ -1197,6 +1205,21 @@ export default function SharedSessionPage() {
   const secondsText = String(seconds % 60).padStart(2, '0');
   // F-028: no Modelo 2 não há times preparados (salas antigas podem ainda ter alguns na fila: não valem mais)
   const isModel2 = !!(phase?.modelo2 || progress?.modelo2);
+  // F-029: no lugar deles, a mesma prévia do Sortear da sala e do visualizador, calculada em segundo plano
+  // (duplas-modelo2.js). A entrada só muda com uma nova leitura da sala: o cronômetro (redesenho a cada
+  // segundo) não reinicia o cálculo. Enquanto calcula, model2PreviewResult é undefined.
+  const model2PreviewInput = useMemo(
+    () => (isModel2 ? model2PreviewInputOf(session.plan, session.state) : null),
+    [isModel2, session?.plan, session?.state]
+  );
+  const [, setModel2PreviewDone] = useState(0);
+  const model2PreviewResult = DuplasModelo2.pedirPreviaModelo2(model2PreviewInput);
+  useEffect(() => {
+    if (!model2PreviewInput) return;
+    // ao terminar, desenha de novo (e lê a prévia já calculada); entrada mais nova interrompe a antiga
+    DuplasModelo2.pedirPreviaModelo2(model2PreviewInput, () => setModel2PreviewDone(count => count + 1));
+  }, [model2PreviewInput]);
+  const model2Preview = DuplasModelo2.linhasDaPrevia(model2PreviewResult);
   const queue = (isModel2 ? [] : (progress?.fila || [])).slice(0, 2).map(item => ({
     id: item.id,
     name: phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`,
@@ -1462,11 +1485,16 @@ export default function SharedSessionPage() {
       </div>
 
       <details className="shared-progress">
-        <summary>Próximos 2 da fila</summary>
+        <summary>{isModel2 ? DuplasModelo2.TEXTOS_DA_PREVIA.titulo : 'Próximos 2 da fila'}</summary>
         <div className="shared-progress-content">
           <section>
-            <h2>Fila</h2>
-            {queue.length ? <ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>{isModel2 ? 'Os próximos times serão montados quando a partida atual terminar.' : 'Sem times aguardando.'}</p>}
+            <h2>{isModel2 ? DuplasModelo2.TEXTOS_DA_PREVIA.titulo : 'Fila'}</h2>
+            {isModel2 ? (model2PreviewResult === undefined
+              ? <p>{DuplasModelo2.TEXTOS_DA_PREVIA.calculando}</p>
+              : model2Preview.length
+                ? <><ol>{model2Preview.map(line => <li key={line}>{line}</li>)}</ol><p>{DuplasModelo2.TEXTOS_DA_PREVIA.aviso}</p></>
+                : <p>{DuplasModelo2.TEXTOS_DA_PREVIA.vazia}</p>)
+            : queue.length ?<ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>Sem times aguardando.</p>}
             {session.state?.gestao?.mensagem && <p className="shared-room-status" role="status">{session.state.gestao.mensagem}</p>}
           </section>
           {session.role === 'organizer' && <section className="shared-organizer-actions">

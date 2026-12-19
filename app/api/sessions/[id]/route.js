@@ -46,11 +46,10 @@ export async function GET(request, context) {
     const session = await getSession(id, { includeLastMatchBefore });
     if (!session) return json({ error: 'Sala não encontrada.' }, 404);
     const control = await getControlState({ id, accessId: access.id, deviceId: request.headers.get('x-device-id') || '' });
-    // os níveis dos jogadores não são enviados ao visualizador
-    const plan = access.role === 'viewer' && session.plan?.niveis
-      ? (({ niveis, ...rest }) => rest)(session.plan)
-      : session.plan;
-    return json({ ...session, plan, role: access.role, control, shareOrigin: getShareOrigin(request) });
+    // F-029: o plano vai inteiro também ao visualizador, inclusive os níveis dos jogadores, porque a prévia
+    // dos próximos times do Modelo 2 usa os níveis e precisa sair igual em todos os aparelhos. Nenhuma tela
+    // do visualizador (placar da sala e resumo do Sortear) mostra os níveis.
+    return json({ ...session, role: access.role, control, shareOrigin: getShareOrigin(request) });
   } catch (error) {
     if (error?.code === 'DATABASE_URL_MISSING') {
       return json({ error: 'Banco de dados não configurado no servidor.' }, 503);

@@ -2216,7 +2216,7 @@ const Fila = (function () {
     if(fase.modelo2){
       caixa.appendChild(criar('div','small','Modelo 2 · a fila é formada durante os jogos, priorizando quem está há mais tempo sem jogar.'));
       // F-028: não há times preparados; o próximo time é montado no fim da partida
-      caixa.appendChild(criar('div','etiqueta','AGUARDANDO O FIM DA PARTIDA PARA FORMAR OS PRÓXIMOS TIMES'));
+      renderizarPreviaModelo2(caixa);
     }
     if(configRotativa && configRotativa.modo==='reservas'){
       caixa.appendChild(criar('div','small','Reservas · quem está há mais tempo sem jogar entra primeiro.'));
@@ -2292,6 +2292,39 @@ const Fila = (function () {
       if(pendente) caixa.appendChild(criar('div','small','A troca acontecerá depois que a partida atual terminar.'));
       else if(botaoFormato.disabled) caixa.appendChild(criar('div','small','São necessárias pelo menos '+(tamanhoDestino*2)+' pessoas disponíveis para jogar em '+nomeDestino+'.'));
     }
+  }
+
+  // F-029: prévia dos 3 times mais prováveis de entrar (regras em duplas-modelo2.js). Só lê plano e estado:
+  // nada vai para o estado, o Desfazer, o link ou o snapshot da sala.
+  function previaModelo2(planoDaPrevia, estadoDaPrevia) {
+    return DuplasModelo2.previaModelo2(DuplasModelo2.entradaDaPreviaModelo2(planoDaPrevia, estadoDaPrevia, aplicarDonosNasVagas));
+  }
+
+  // a mesma prévia, em segundo plano (para as telas): undefined enquanto calcula; aoTerminar avisa quando terminar
+  function pedirPreviaModelo2(planoDaPrevia, estadoDaPrevia, aoTerminar) {
+    return DuplasModelo2.pedirPreviaModelo2(DuplasModelo2.entradaDaPreviaModelo2(planoDaPrevia, estadoDaPrevia, aplicarDonosNasVagas), aoTerminar);
+  }
+
+  // quando a prévia em segundo plano termina, só o cartão da fila é redesenhado (com o estado de agora)
+  function redesenharFilaDepoisDaPrevia() {
+    if (estado && $('tracker') && !$('tracker').hidden) renderizarFila();
+  }
+
+  function renderizarPreviaModelo2(caixa) {
+    const textos = DuplasModelo2.TEXTOS_DA_PREVIA;
+    caixa.appendChild(criar('div', 'small', textos.titulo));
+    // a prévia não é prioridade: calculada em segundo plano, sem atrasar o toque que mudou o estado
+    const entrada = DuplasModelo2.entradaDaPreviaModelo2(plano, estado, aplicarDonosNasVagas);
+    const previa = DuplasModelo2.pedirPreviaModelo2(entrada, redesenharFilaDepoisDaPrevia);
+    if (previa === undefined) { caixa.appendChild(criar('div', 'small', textos.calculando)); return; }
+    const linhas = DuplasModelo2.linhasDaPrevia(previa);
+    if (!linhas.length) { caixa.appendChild(criar('div', 'etiqueta', textos.vazia.toLocaleUpperCase('pt-BR'))); return; }
+    linhas.forEach(texto => {
+      const linha = criar('div', 'linha');
+      linha.appendChild(criar('div', 'nome', texto));
+      caixa.appendChild(linha);
+    });
+    caixa.appendChild(criar('div', 'small', textos.aviso));
   }
 
   // F-028: pote do Modelo 2 = todos os participantes fora da quadra, inclusive ausentes (com a etiqueta AUSENTE,
@@ -2691,7 +2724,9 @@ const Fila = (function () {
     processarPedidoPendente: processarPedidoPendente,
     textoDoPlacarDoJogo: textoDoPlacarDoJogo,
     calcularTopTimes: calcularTopTimes,
-    textoDaLinhaDoTopTimes: textoDaLinhaDoTopTimes
+    textoDaLinhaDoTopTimes: textoDaLinhaDoTopTimes,
+    previaModelo2: previaModelo2,
+    pedirPreviaModelo2: pedirPreviaModelo2
   };
 
 })();

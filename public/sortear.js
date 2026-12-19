@@ -1444,16 +1444,31 @@
     $('sharedWinnerStays').checked = !bloqueadaPorSeis && session.plan?.configuracao?.vencedorPermanece !== false;
   }
 
+  // última sala recebida pelo resumo: a prévia em segundo plano redesenha com ela quando termina
+  let ultimaSalaDoResumo = null;
+  function redesenharResumoDepoisDaPrevia() {
+    if (sharedViewerContext && ultimaSalaDoResumo) atualizarResumoCompartilhado(ultimaSalaDoResumo);
+  }
+
   function atualizarResumoCompartilhado(session) {
+    ultimaSalaDoResumo = session;
     const phaseIndex = session.state?.faseAtual ?? 0;
     const phase = session.plan?.fases?.[phaseIndex];
     const progress = session.state?.fases?.[phaseIndex];
-    // F-028: no Modelo 2 não há times preparados (salas antigas podem ainda ter alguns na fila: não valem mais)
+    // F-028: no Modelo 2 não há times preparados (salas antigas podem ainda ter alguns na fila: não valem mais).
+    // F-029: no lugar deles, a mesma prévia do Sortear (calculada aqui a partir do snapshot, não enviada),
+    // em segundo plano: enquanto não termina, aparece "Prévia sendo calculada…"; ao terminar, o resumo é redesenhado.
     const model2 = !!(phase?.modelo2 || progress?.modelo2);
-    const queue = (model2 ? [] : (progress?.fila || [])).slice(0, 2).map(item => {
-      const team = phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`;
-      return team + (item.jogou ? ' · já jogou' : '');
-    });
+    const preview = model2 ? Fila.pedirPreviaModelo2(session.plan, session.state, redesenharResumoDepoisDaPrevia) : null;
+    const previewPending = model2 && preview === undefined;
+    const queue = model2
+      ? DuplasModelo2.linhasDaPrevia(preview)
+      : (progress?.fila || []).slice(0, 2).map(item => {
+        const team = phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`;
+        return team + (item.jogou ? ' · já jogou' : '');
+      });
+    $('sharedQueueTitle').textContent = model2 ? DuplasModelo2.TEXTOS_DA_PREVIA.titulo : 'Fila';
+    $('sharedQueueNote').hidden = !(model2 && queue.length);
     const cancelledSide = team => (Array.isArray(team) && team.length ? team.join(' + ') : 'sem participantes presentes');
     // F-002: " · Substituição: Lucas no lugar de Pedro; Carla no lugar de Lucas"
     const substitutionNote = match => Array.isArray(match.substituicoes) && match.substituicoes.length
@@ -1488,7 +1503,8 @@
     const topTeams = Fila.calcularTopTimes(session.state?.historico || []).map(Fila.textoDaLinhaDoTopTimes);
     mostrarVencedorPermaneceCompartilhado(session, phase);
     preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue,
-      model2 ? 'Os próximos times serão montados quando a partida atual terminar.' : 'Sem times aguardando.');
+      previewPending ? DuplasModelo2.TEXTOS_DA_PREVIA.calculando
+        : model2 ? DuplasModelo2.TEXTOS_DA_PREVIA.vazia : 'Sem times aguardando.');
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedScores', 'sharedScoresEmpty', scoreRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');
