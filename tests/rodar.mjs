@@ -9,6 +9,9 @@
 //   npm test -- --competicoes=500     simulação com outro volume
 //   npm run test:longa                simulação com 10x o volume (20.000 competições), link conferido em todas
 //
+// Fases: primeiro todos os arquivos ao mesmo tempo, menos os de tempo real (F-023/F-024); depois estes, sozinhos.
+// Cada fase mostra o próprio resumo; o comando falha se qualquer fase falhar.
+//
 // Resultado: "pass" = passou; "fail" = falhou (o comando termina com erro); "todo" = falha conhecida do app,
 // listada em tests/apoio/falhas-conhecidas.mjs (aparece no resultado, mas não faz o comando falhar).
 // Uma falha da simulação mostra a regra quebrada, o esperado, o obtido, a configuração, os passos até o erro
@@ -39,20 +42,42 @@ if (opcao('novas')) {
   console.log('Semente base nova: ' + ambiente.SIM_SEMENTE_BASE + ' (para repetir: npm test -- --base=' + ambiente.SIM_SEMENTE_BASE + ')');
 }
 
+// Testes que medem tempo real (prazos de 5 s da F-023/F-024). Rodam numa fase separada, depois dos demais, para não
+// disputarem o processador com os arquivos pesados (simulação, bateria do Modelo 2, sala simulada): sob carga eles
+// passavam do prazo sem que o app estivesse errado (F-030, tentativa 2).
+const TESTES_DE_TEMPO_REAL = [
+  'f023-sortear-com-acao-pendente-do-placar.test.mjs',
+  'f024-sortear-resolve-acao-pendente.test.mjs'
+];
+
 const inicio = Date.now();
 const semente = opcao('semente');
 if (semente !== undefined) {
   // uma competição só, direto (fora do node:test), com os passos detalhados
   ambiente.SIM_SO_SEMENTE = String(Number(semente));
-  executar([join(pastaDosTestes, 'simulacao', 'uma-competicao.mjs')]);
+  executar([join(pastaDosTestes, 'simulacao', 'uma-competicao.mjs')]).then(terminar);
 } else {
-  const arquivos = [
+  const todos = [
     ...listar('regras'),
     ...listar('simulacao'),
     ...listar('erros-corrigidos')
   ];
-  // todos os arquivos ao mesmo tempo (o padrão do node:test é núcleos - 1, o que deixaria um lote da simulação esperando)
-  executar(['--test', '--test-reporter=spec', '--test-concurrency=' + arquivos.length, ...arquivos]);
+  const tempoReal = todos.filter(arquivo => TESTES_DE_TEMPO_REAL.some(nome => arquivo.endsWith(nome)));
+  const demais = todos.filter(arquivo => !tempoReal.includes(arquivo));
+  rodarEmFases([demais, tempoReal]);
+}
+
+// cada fase: todos os arquivos dela ao mesmo tempo (o padrão do node:test é núcleos - 1, o que deixaria um lote da
+// simulação esperando). As fases rodam uma depois da outra; o comando falha se qualquer fase falhar.
+async function rodarEmFases(fases) {
+  let codigoFinal = 0;
+  for (const [indice, arquivos] of fases.entries()) {
+    if (!arquivos.length) continue;
+    if (indice > 0) console.log('\n===== Fase ' + (indice + 1) + ': testes de tempo real (sem carga em paralelo) =====\n');
+    const codigo = await executar(['--test', '--test-reporter=spec', '--test-concurrency=' + arquivos.length, ...arquivos]);
+    if (codigo !== 0) codigoFinal = codigo;
+  }
+  terminar(codigoFinal);
 }
 
 // arquivos *.test.mjs de uma pasta de tests/, em ordem (lista explícita: não depende de padrões do Node 21+)
@@ -61,11 +86,16 @@ function listar(pasta) {
     .map(nome => join('tests', pasta, nome));
 }
 
+// roda o Node com os argumentos e devolve o código de saída
 function executar(args) {
-  const processo = spawn(process.execPath, args, { cwd: raiz, env: ambiente, stdio: 'inherit' });
-  processo.on('exit', codigo => {
-    const segundos = ((Date.now() - inicio) / 1000).toFixed(1);
-    console.log('\nTempo total: ' + segundos + ' s');
-    process.exit(codigo ?? 1);
+  return new Promise(resolve => {
+    const processo = spawn(process.execPath, args, { cwd: raiz, env: ambiente, stdio: 'inherit' });
+    processo.on('exit', codigo => resolve(codigo ?? 1));
   });
+}
+
+function terminar(codigo) {
+  const segundos = ((Date.now() - inicio) / 1000).toFixed(1);
+  console.log('\nTempo total: ' + segundos + ' s' + (codigo === 0 ? '' : ' (com falhas: veja o resumo de cada fase acima)'));
+  process.exit(codigo);
 }

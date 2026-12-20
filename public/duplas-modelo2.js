@@ -3,7 +3,7 @@
 // É usado em três lugares, que precisam chegar à mesma partida:
 //  - sortear.js (primeira partida e lista de referência);
 //  - fila.js (partida seguinte, montada no fim de cada partida);
-//  - página da sala sincronizada (app/s/[id]/page.jsx).
+//  - página da sala sincronizada (lib/client/shared-session-logic.mjs, usado por app/s/[id]/page.jsx).
 //
 // F-028: não existem times preparados. A fila do Modelo 2 é um POTE de pessoas (todos que estão fora da
 // quadra, inclusive quem acabou de perder) e o time é montado só na hora de entrar (proximaPartidaModelo2).
@@ -14,7 +14,7 @@
 //  Etapa B - parceiro, em funil (cada regra só elimina candidatos se sobrar alguém):
 //    1. misto (obrigatório quando ligado; sem parceiro do outro gênero, espera o resultado)
 //    -  não refazer o time que acabou de perder (evitarJuntos), nem deixá-lo para o último time
-//    2. dupla inédita
+//    2. dupla que jogou junto menos vezes (F-030; dupla inédita = 0 vezes, continua a preferida)
 //    3. nível na dupla: evita 1 + 1 e depois 3 + 3
 //    4. equilíbrio de nível contra o adversário, quando ele já é conhecido
 //    5. parceiro que jogou menos partidas
@@ -97,6 +97,14 @@
 
   const comoConjunto = valor => (valor instanceof Set ? valor : new Set(valor || []));
 
+  // F-030: quantas vezes cada dupla já foi formada. A lista de usadas tem uma chave por entrada em quadra
+  // (registrarEntradaModelo2); listas antigas (cada dupla uma vez) e Set contam 1 para cada dupla.
+  function contagemDe(usadas) {
+    const contagem = new Map();
+    for (const chave of (usadas instanceof Set ? [...usadas] : usadas || [])) contagem.set(chave, (contagem.get(chave) || 0) + 1);
+    return contagem;
+  }
+
   // ---------- Etapa A: quem entra primeiro ----------
   function escolherPrimeiraPessoa(pessoas, estatisticas, aleatorio) {
     let candidatos = manterMenorNota(pessoas, p => -estatisticas(p.n).espera);
@@ -124,8 +132,9 @@
     // F-028: não refazer a dupla que acabou de perder (se houver outra opção)
     lista = filtrarSePossivel(lista, p => !regras.evitar(p));
 
-    // 2. dupla inédita
-    lista = filtrarSePossivel(lista, p => !regras.usadas.has(chaveDupla([primeira, p])));
+    // 2. dupla que jogou junto menos vezes (F-030): ficam os que formaram dupla com quem entra o menor número de
+    // vezes; quem nunca jogou junto (0 vezes) continua sendo o preferido
+    lista = manterMenorNota(lista, p => regras.contagem.get(chaveDupla([primeira, p])) || 0);
 
     // 3. nível na dupla
     const nivelPrimeira = regras.nivel(primeira.n);
@@ -155,7 +164,7 @@
   //   quantas      1 ou 2
   //   estatisticas nome -> { espera, partidas }
   //   niveis       { chave: nível }
-  //   usadas       duplas já formadas (chaves "a|b")
+  //   usadas       duplas já formadas (chaves "a|b", uma por entrada em quadra; a contagem decide a etapa 2)
   //   vencedoras   duplas que já venceram (chaves "a|b")
   //   misto        true/false
   //   proibidas    duplas que não podem ser formadas (chaves "a|b"; opcional)
@@ -171,7 +180,7 @@
     const quantas = opcoes.quantas || 1;
     const regrasBase = {
       misto: !!opcoes.misto,
-      usadas: comoConjunto(opcoes.usadas),
+      contagem: contagemDe(opcoes.usadas),
       vencedoras: comoConjunto(opcoes.vencedoras),
       proibidas: comoConjunto(opcoes.proibidas),
       estatisticas,
@@ -327,6 +336,19 @@
     return completo(montar(ativos, 2), 2);
   }
 
+  // ---------- F-030: gravação do time que entra ----------
+  // Usada pelo Sortear (fila.js/adicionarTimeModelo2) e pela sala (shared-session-logic.mjs/addModel2Team), para
+  // que os dois contem igual. Dupla: uma chave por entrada em quadra (o vencedor que fica não entra de novo, então
+  // não soma). Trio: só se ainda não estiver na lista (a regra "trio inédito" não usa contagem).
+  // modelo: fase.modelo2 (com usadas já ligada ao formato atual); time: nomes ou pessoas { n }.
+  function registrarEntradaModelo2(modelo, time) {
+    if (!modelo || !Array.isArray(time) || !time.length) return;
+    if (!Array.isArray(modelo.usadas)) modelo.usadas = [];
+    const chave = chaveDupla(time);
+    if (modelo.tamanho === 3 && modelo.usadas.includes(chave)) return;
+    modelo.usadas.push(chave);
+  }
+
   // ---------- F-029: prévia dos próximos times ----------
   // A prévia só informa: nada é gravado no estado (fica fora do Desfazer, do link e do snapshot da sala).
   // Para cada resultado possível da partida em quadra (vence o time 1 / vence o time 2), aplica o fim da
@@ -453,8 +475,10 @@
     if (perdedores.length > 1) evitarJuntos.unshift(chaveDupla(perdedores));
     const vencedoras = entrada.vencedoras.concat(vencedores.length === 2 ? [chaveDupla(vencedores)] : []);
 
-    // as formações da quadra passam a contar como usadas no formato atual
-    const usadasAtual = entrada.usadasPorFormato[entrada.tamanho].concat(entrada.quadra.filter(t => t.length).map(chaveDupla));
+    // as formações da quadra passam a contar como usadas no formato atual, só se ainda não estiverem na lista
+    // (F-030: já são gravadas na entrada; o fim de partida em fila.js e na sala também só grava o que falta)
+    const usadasAtual = entrada.usadasPorFormato[entrada.tamanho].slice();
+    entrada.quadra.filter(t => t.length).map(chaveDupla).forEach(chave => { if (!usadasAtual.includes(chave)) usadasAtual.push(chave); });
     let caso, tamanho, usadas, cap;
     if (tamanhoProximo) {
       caso = 'novoFormato';
@@ -767,6 +791,7 @@
     escolherTrios,
     proximaPartidaModelo2,
     timesPerdedoresSemJogar,
+    registrarEntradaModelo2,
     entradaDaPreviaModelo2,
     previaModelo2,
     pedirPreviaModelo2,

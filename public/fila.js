@@ -586,7 +586,9 @@ const Fila = (function () {
     if(id<0){id=dadosDaFase().times.length;dadosDaFase().times.push(time.map(p=>p.n));}
     fase.sequencia[id]=0;
     normalizarUsadasPorFormato(fase.modelo2);
-    if(!fase.modelo2.usadas.includes(assinatura)) fase.modelo2.usadas.push(assinatura);
+    // F-030: dupla, uma chave por entrada em quadra (contagem); trio, só se ainda não estiver na lista. A mesma
+    // gravação da sala (shared-session-logic.mjs/addModel2Team)
+    DuplasModelo2.registrarEntradaModelo2(fase.modelo2,time.map(p=>p.n));
     return id;
   }
 
@@ -829,6 +831,8 @@ const Fila = (function () {
     return true;
   }
 
+  // F-030: o time em quadra já foi gravado na entrada (adicionarTimeModelo2). Aqui só grava o que falta (competições
+  // e salas de antes da F-030), sem repetir: não conta de novo o vencedor que fica.
   function marcarFormacoesAtuaisUsadasModelo2(fase){
     if(!fase?.modelo2) return;
     const modelo=fase.modelo2;

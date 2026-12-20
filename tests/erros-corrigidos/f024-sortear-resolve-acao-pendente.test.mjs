@@ -7,6 +7,7 @@
 // (A parte do placar, app/s/[id]/page.jsx, é React e fica no teste manual.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { esperarAte } from '../apoio/navegador.mjs';
 import {
   estadosDoSorteio, salaDoServidor, aparelhoComFilaDoPlacar, redeDaSala, registroDoPlacar,
@@ -19,6 +20,10 @@ const FILA = [{ commandId: 'c1', type: 'snapshot.replace', data: { actionType: '
 
 const status = s => s.el('sharedOrganizerStatus').textContent;
 const liberado = s => botoesDeAcao(s).length > 0 && botoesDeAcao(s).every(b => !b.disabled);
+// Espera também a tela com o estado da sala (F-030, tentativa 3). Corrida do teste, não do app novo: uma consulta
+// periódica que começou antes do envio pode aplicar a revisão anterior e já mostrar "Controle ativo"; a consulta
+// seguinte (até 2 s depois) mostra o resultado. Ver o 03-implementacao.md da F-030.
+const mostra = (s, salvo) => isDeepStrictEqual(jogosNaTela(s), jogosDo(salvo));
 const espera = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('F-024 · servidor sempre com erro 500: o Sortear descarta a ação em até 5 s, avisa, mostra a sala e libera as ações', async () => {
@@ -57,7 +62,7 @@ test('F-024 · servidor aceita: o Sortear envia a ação uma vez, sem aviso de d
   };
   const s = await abrirSortearDaSala({ aparelho, rede });
   try {
-    await esperarAte(() => status(s) === 'Controle ativo neste aparelho' && liberado(s), { tempoMaximo: 4000, descricao: 'ação enviada e Sortear liberado' });
+    await esperarAte(() => status(s) === 'Controle ativo neste aparelho' && liberado(s) && mostra(s, depois), { tempoMaximo: 4000, descricao: 'ação enviada, resultado na tela e Sortear liberado' });
     assert.equal(rede.comandos.length, 1, 'um único envio');
     assert.equal(rede.comandos[0].commandId, 'c1');
     assert.equal(rede.comandos[0].expectedRevision, 5);
@@ -131,7 +136,7 @@ test('F-024 · sem conexão o prazo não conta: nada é descartado; quando a con
     assert.deepEqual(rede.comandos, [], 'nada enviado sem conexão');
     assert.equal(registroDoPlacar(aparelho).queue.length, 1, 'a ação continua guardada');
     conexao.online = true;
-    await esperarAte(() => status(s) === 'Controle ativo neste aparelho' && liberado(s), { tempoMaximo: 4000, descricao: 'envio quando a conexão volta' });
+    await esperarAte(() => status(s) === 'Controle ativo neste aparelho' && liberado(s) && mostra(s, depois), { tempoMaximo: 4000, descricao: 'envio quando a conexão volta, resultado na tela' });
     assert.equal(rede.comandos.length, 1);
     assert.deepEqual(jogosNaTela(s), jogosDo(depois));
     assert.deepEqual(registroDoPlacar(aparelho).queue, []);

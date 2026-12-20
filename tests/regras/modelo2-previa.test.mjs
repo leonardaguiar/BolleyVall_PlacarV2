@@ -93,7 +93,8 @@ function formacoesPossiveis(salvo, rodadas = 300) {
       const entram = DuplasModelo2.proximaPartidaModelo2({
         ativos, vencedor, perdedor, caso: permanece ? 'fica' : 'sai', tamanho, misto: entrada.misto, cap: entrada.cap,
         niveis: entrada.niveis, estatisticas: nome => stats[chavePessoa(nome)],
-        usadas: entrada.usadasPorFormato[tamanho].concat(entrada.quadra.map(chaveTime)), vencedoras,
+        // F-030: os times da quadra só entram se ainda não estiverem na lista (já são gravados na entrada)
+        usadas: entrada.usadasPorFormato[tamanho].concat(entrada.quadra.map(chaveTime).filter(k => !entrada.usadasPorFormato[tamanho].includes(k))), vencedoras,
         evitarJuntos: DuplasModelo2.timesPerdedoresSemJogar(novoHistorico)
       });
       (entram || []).forEach(time => possiveis.add(chaveTime(time.map(p => p.n))));

@@ -8,12 +8,17 @@
 // (A parte do placar, app/s/[id]/page.jsx, é React e fica no teste manual.)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { isDeepStrictEqual } from 'node:util';
 import { esperarAte } from '../apoio/navegador.mjs';
 import {
   BANCO_DO_PLACAR, ID_SALA, estadosDoSorteio, salaDoServidor, aparelhoComFilaDoPlacar, redeDaSala,
   abrirSortearDaSala, jogosNaTela, jogosDo, botoesDeAcao
 } from '../apoio/sala-organizador.mjs';
 
+// Espera também a tela com o estado da sala (F-030, tentativa 3). Corrida do teste, não do app novo: uma consulta
+// periódica que começou antes do envio pode aplicar a revisão anterior e já mostrar "Controle ativo"; a consulta
+// seguinte (até 2 s depois) mostra o resultado. Ver o 03-implementacao.md da F-030.
+const mostra = (s, salvo) => isDeepStrictEqual(jogosNaTela(s), jogosDo(salvo));
 const AVISO = 'Enviando a última ação do placar à sala';
 const FILA = [{ commandId: 'c1', type: 'snapshot.replace', data: {} }];
 
@@ -49,7 +54,7 @@ test('F-023 · quando o placar envia a ação, o Sortear volta a mostrar a sala 
     // o placar enviou: a fila esvaziou e a sala tem a nova revisão
     aparelho.idb.gravarDireto(BANCO_DO_PLACAR, 'rooms', { id: ID_SALA, session: salaDoServidor(depois, { revisao: 6 }), queue: [], updatedAt: 1 });
     rede.sala = salaDoServidor(depois, { revisao: 6 });
-    await esperarAte(() => s.el('sharedOrganizerStatus').textContent === 'Controle ativo neste aparelho',
+    await esperarAte(() => s.el('sharedOrganizerStatus').textContent === 'Controle ativo neste aparelho' && mostra(s, depois),
       { tempoMaximo: 6000, descricao: 'Sortear volta ao estado da sala' });
     assert.deepEqual(jogosNaTela(s), jogosDo(depois));
     assert.ok(botoesDeAcao(s).every(b => !b.disabled), 'as ações voltam a funcionar');
