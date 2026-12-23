@@ -1,7 +1,7 @@
 // Grupo 1 · F-029: prévia "Próximos times · prévia" do Modelo 2 (public/duplas-modelo2.js: entradaDaPreviaModelo2 e
 // previaModelo2; public/fila.js: Fila.previaModelo2 e a tela da fila). Confere os critérios 16 a 19 da F-028
 // (deixados para a F-029) e a parte de prévia dos critérios 1 e 5:
-//  - até 3 times soltos, sem número, com o aviso de prévia, também quando o vencedor sai;
+//  - até 3 times soltos, cada um com a chance (F-032), com o aviso de prévia, também quando o vencedor sai;
 //  - mesma entrada -> mesma prévia (outro "aparelho" = outra cópia do módulo, sem cache), placar não muda a prévia;
 //  - muda com fim de partida, ausência, reativação e pessoa adicionada;
 //  - ausente nunca aparece;
@@ -57,7 +57,12 @@ async function conferirPreviaNaTela(s, rotulo) {
   assert.ok(previa.times.length >= 1 && previa.times.length <= 3, rotulo + ': até 3 times');
   assert.deepEqual(linhasNaTela(s), DuplasModelo2.linhasDaPrevia(previa), rotulo + ': tela = prévia calculada no Node');
   assert.ok(texto.includes('Prévia — pode mudar com o resultado da partida e com ausências.'), rotulo + ': aviso de prévia');
-  assert.ok(!/\d+\s*%|chance/i.test(linhasNaTela(s).join(' ')), rotulo + ': sem número de chance');
+  linhasNaTela(s).forEach(linha => assert.match(linha, / · (<5|[1-9]?[05]|100)%$/, rotulo + ': chance no fim da linha'));
+  assert.equal(previa.chances.length, previa.times.length, rotulo + ': uma chance por time');
+  previa.chances.forEach((chance, i) => {
+    assert.ok(chance > 0 && chance <= 100, rotulo + ': chance entre 0 e 100');
+    assert.ok(i === 0 || chance <= previa.chances[i - 1], rotulo + ': do mais provável para o menos provável');
+  });
   previa.times.forEach(time => {
     assert.equal(time.length, previa.tamanho, rotulo + ': tamanho do time');
     assert.equal(new Set(time.map(chavePessoa)).size, time.length, rotulo + ': pessoa repetida no time');
@@ -103,7 +108,7 @@ function formacoesPossiveis(salvo, rodadas = 300) {
   return possiveis;
 }
 
-test('F-029 · Dupla Modelo 2: a tela mostra até 3 duplas da prévia, sem número, com o aviso; tela = cálculo no Node', async () => {
+test('F-029 · Dupla Modelo 2: a tela mostra até 3 duplas da prévia, com a chance e o aviso; tela = cálculo no Node', async () => {
   const s = await Sortear.abrir({ semente: 29 });
   try {
     assert.ok((await s.sortear({ modo: 'dupla-modelo2', misto: false, pessoas: OITO })).ok);
@@ -277,6 +282,7 @@ test('F-029 · sem times possíveis (menos de 4 pessoas ativas): a tela mostra o
     s.ausentarPorNome('Gerson');
     const previa = previaNoNode(s.salvo());
     assert.deepEqual(previa.times, []);
+    assert.deepEqual(previa.chances, []);
     await esperarPrevia(s);
     assert.ok(textoDaFila(s).includes('SEM TIMES POSSÍVEIS PARA A PRÓXIMA PARTIDA'));
     assert.ok(!textoDaFila(s).includes('Prévia — pode mudar'), 'sem aviso quando não há prévia');
@@ -334,6 +340,13 @@ test('F-029 · resumo do visualizador da sala: título "Próximos times · prév
     assert.deepEqual(visualizador.erros(), []);
     assert.deepEqual(organizador.erros(), []);
   } finally { organizador.fechar(); if (visualizador) visualizador.fechar(); }
+});
+
+test('F-032 · texto da chance: de 5 em 5%, "<5%" quando daria 0 e "100%" só para quem apareceu em todas', () => {
+  const linha = chance => DuplasModelo2.linhasDaPrevia({ tamanho: 2, times: [['Ana', 'Bia']], chances: [chance] })[0];
+  const casos = [[1.25, '<5%'], [2.5, '5%'], [35, '35%'], [36.25, '35%'], [38.75, '40%'], [97.5, '95%'], [98.75, '95%'], [100, '100%']];
+  casos.forEach(([chance, texto]) => assert.equal(linha(chance), 'Dupla: Ana + Bia · ' + texto, 'chance ' + chance));
+  assert.equal(DuplasModelo2.linhasDaPrevia({ tamanho: 3, times: [['A', 'B', 'C']], chances: [50] })[0], 'Trio: A + B + C · 50%');
 });
 
 // ---------- F-029, tentativa 2 ----------

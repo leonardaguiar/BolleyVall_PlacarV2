@@ -353,7 +353,9 @@
   // A prévia só informa: nada é gravado no estado (fica fora do Desfazer, do link e do snapshot da sala).
   // Para cada resultado possível da partida em quadra (vence o time 1 / vence o time 2), aplica o fim da
   // partida numa cópia e roda proximaPartidaModelo2 várias vezes com um sorteio de semente fixa. Os times
-  // que mais aparecem formam a prévia. A semente vem do hash da entrada: mesma entrada, mesma prévia em
+  // que mais aparecem formam a prévia, cada um com a sua chance: em quantas das simulações (dos dois resultados
+  // juntos) ele apareceu (F-032). Como dois times podem entrar na mesma simulação, as chances não somam 100%.
+  // A semente vem do hash da entrada: mesma entrada, mesma prévia em
   // qualquer aparelho e em qualquer redesenho (placar e cronômetro não entram, então pontos não a mudam).
   // Nas telas, a prévia não é prioridade: pedirPreviaModelo2 calcula em segundo plano, em pedaços curtos, e a
   // tela mostra "Prévia sendo calculada…" até terminar (o toque em "Venceu" etc. não espera por ela).
@@ -508,7 +510,7 @@
     const ativos = entrada.participantes.filter(p => !ausentes.has(chavePessoa(p.n)));
     // troca para trios sem 6 pessoas ativas: a próxima partida continua em duplas (como reconstruirFila)
     const tamanhoProximo = entrada.tamanhoProximo === 3 && ativos.length < 6 ? 2 : entrada.tamanhoProximo;
-    const saida = { tamanho: tamanhoProximo || entrada.tamanho, times: [] };
+    const saida = { tamanho: tamanhoProximo || entrada.tamanho, times: [], chances: [] };
     const quadraValida = entrada.quadra.length === 2 && entrada.quadra.every(time => time.length);
     if (entrada.bloqueada || !quadraValida || ativos.length < 4) return saida;
 
@@ -527,24 +529,27 @@
         yield;
       }
     }
-    saida.times = [...contagem.values()]
+    const maisProvaveis = [...contagem.values()]
       .sort((a, b) => b.vezes - a.vezes || a.ordem - b.ordem)
-      .slice(0, TIMES_NA_PREVIA)
-      .map(item => item.time);
+      .slice(0, TIMES_NA_PREVIA);
+    const simulacoes = 2 * REPETICOES_DA_PREVIA;
+    saida.times = maisProvaveis.map(item => item.time);
+    saida.chances = maisProvaveis.map(item => item.vezes * 100 / simulacoes);
     return saida;
   }
 
   // últimos cálculos, em memória (fora do estado): redesenhos com a mesma entrada não recalculam
   let previasGuardadas = [];   // [{ chave, resultado }], o mais recente primeiro
-  const copiarPrevia = previa => ({ tamanho: previa.tamanho, times: previa.times.map(time => time.slice()) });
+  const copiarPrevia = previa => ({ tamanho: previa.tamanho, times: previa.times.map(time => time.slice()), chances: previa.chances.slice() });
   const previaGuardada = chave => previasGuardadas.find(item => item.chave === chave)?.resultado || null;
   function guardarPrevia(chave, resultado) {
     previasGuardadas = [{ chave, resultado }].concat(previasGuardadas.filter(item => item.chave !== chave)).slice(0, PREVIAS_GUARDADAS);
   }
 
   // Cálculo inteiro, de uma vez (testes e comparação). entrada: a de entradaDaPreviaModelo2. Devolve
-  // { tamanho, times: [[nomes], ...] } com até 3 times, do mais provável para o menos provável (times vazios:
-  // nenhum time possível), ou null se a entrada for null.
+  // { tamanho, times: [[nomes], ...], chances: [percentual, ...] } com até 3 times, do mais provável para o menos
+  // provável; chances[i] (0 a 100, sem arredondar) é a do times[i]. Listas vazias: nenhum time possível.
+  // Devolve null se a entrada for null.
   function previaModelo2(entrada) {
     if (!entrada) return null;
     const chave = JSON.stringify(entrada);
@@ -599,11 +604,19 @@
     calculando: 'Prévia sendo calculada…'
   };
 
-  // "Dupla: Ana + Bia" / "Trio: Ana + Bia + Caio", uma linha por time da prévia
+  // Texto da chance, de 5 em 5% (80 simulações não dão precisão maior). Quem arredondaria para 0 vira "<5%";
+  // "100%" só para quem apareceu em todas as simulações (os demais ficam em no máximo 95%).
+  function textoDaChance(percentual) {
+    if (percentual >= 100) return '100%';
+    const arredondado = Math.min(95, Math.round(percentual / 5) * 5);
+    return arredondado ? arredondado + '%' : '<5%';
+  }
+
+  // "Dupla: Ana + Bia · 35%" / "Trio: Ana + Bia + Caio · 35%", uma linha por time da prévia
   function linhasDaPrevia(previa) {
     if (!previa) return [];
     const unidade = previa.tamanho === 3 ? 'Trio' : 'Dupla';
-    return previa.times.map(time => unidade + ': ' + time.join(' + '));
+    return previa.times.map((time, i) => unidade + ': ' + time.join(' + ') + ' · ' + textoDaChance(previa.chances[i]));
   }
 
   // ---------- lista de referência ----------
