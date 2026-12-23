@@ -247,7 +247,21 @@ const Fila = (function () {
     finalizarAcao();
   }
 
+  // F-031: no Sortear da sala, plano e andamento são cópias separadas, e a lista de duplas/trios do Modelo 2 é
+  // gravada só no andamento (fase.modelo2). Antes de enviar, a mesma lista vai também para o plano, para as duas
+  // cópias da sala ficarem iguais (o placar da sala também lê do andamento: shared-session-logic.mjs).
+  function copiarListasModelo2ParaOPlano() {
+    (estado?.fases || []).forEach((faseDoEstado, i) => {
+      const doAndamento = faseDoEstado?.modelo2, doPlano = plano?.fases?.[i]?.modelo2;
+      if (!doAndamento || !doPlano || doAndamento === doPlano) return;
+      normalizarUsadasPorFormato(doAndamento);
+      doPlano.usadasPorFormato = structuredClone(doAndamento.usadasPorFormato);
+      doPlano.usadas = doPlano.usadasPorFormato[String(doAndamento.tamanho)];
+    });
+  }
+
   function finalizarAcao() {
+    if (modoSalaCompartilhada) copiarListasModelo2ParaOPlano();
     salvar();
     renderizar();
     if (modoSalaCompartilhada) {

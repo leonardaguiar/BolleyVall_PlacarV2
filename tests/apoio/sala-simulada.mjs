@@ -215,7 +215,8 @@ async function esperarEnvio(ctx, salaSortear, revisaoAntes, descricao) {
 }
 
 // ---------- placar da sala (sendCommand de app/s/[id]/page.jsx) ----------
-export function enviarPeloPlacar(ctx, sessao, type, data = {}) {
+// papel: 'organizer' ou 'operator' (o operador passa por operatorPlanCompatible no servidor)
+export function enviarPeloPlacar(ctx, sessao, type, data = {}, papel = 'organizer') {
   const projected = projectLocalCommand(sessao, type, data);
   if (!projected) throw new Error('projectLocalCommand devolveu null para ' + type);
   const planChanged = json(projected.plan) !== json(sessao.plan);
@@ -223,16 +224,16 @@ export function enviarPeloPlacar(ctx, sessao, type, data = {}) {
     expectedRevision: sessao.revision, commandId: 'placar-' + ctx.servidor.revision, type: 'snapshot.replace',
     data: { actionType: type, ...(planChanged ? { plan: projected.plan } : {}), state: projected.state }
   };
-  const r = ctx.servidor.comando(corpo, 'organizer');
+  const r = ctx.servidor.comando(corpo, papel);
   if (r.status !== 200) throw new Error('O servidor recusou o comando do placar (' + type + '): ' + r.status + ' ' + r.corpo.error);
   return projected;
 }
 
 // fim de partida pelo placar: o lado vencedor fica com 1 x 0 (como se os pontos tivessem sido marcados) e "Encerrar"
-export function terminarPeloPlacar(ctx, lado) {
-  const sessao = ctx.servidor.ler('organizer');
+export function terminarPeloPlacar(ctx, lado, papel = 'organizer') {
+  const sessao = ctx.servidor.ler(papel);
   sessao.state.placar = { ...(sessao.state.placar || {}), a: lado === 0 ? 1 : 0, b: lado === 0 ? 0 : 1, running: false, seconds: 0, startedAt: null };
-  return enviarPeloPlacar(ctx, sessao, 'match.finish');
+  return enviarPeloPlacar(ctx, sessao, 'match.finish', {}, papel);
 }
 
 export async function terminarPeloSortearDaSala(ctx, salaSortear, lado) {
@@ -281,7 +282,8 @@ export function retrato(plano, estado) {
 
 const contar = lista => contagem(lista).join(', ');
 // primeira diferença entre dois retratos (ou null)
-// conferirPlano: compara também a lista guardada no plano da sala (ver a falha conhecida em sala-modelo2.test.mjs)
+// conferirPlano: compara também, exatamente (ordem e contagem), a lista guardada no plano da sala. Ficou desligada na
+// F-030 por causa da falha "sala-plano-modelo2-desatualizado", corrigida na F-031; desde então conferir() sempre a liga.
 function diferencaEntre(a, b, rotuloB, { conferirPlano = false } = {}) {
   if (json(a.quadra) !== json(b.quadra)) return 'times em quadra: Sortear local ' + json(a.quadra) + ' · ' + rotuloB + ' ' + json(b.quadra);
   for (const t of [2, 3]) {
@@ -289,8 +291,9 @@ function diferencaEntre(a, b, rotuloB, { conferirPlano = false } = {}) {
       return 'lista de ' + (t === 2 ? 'duplas' : 'trios') + ' (andamento): Sortear local [' + contar(a.usadas[t]) + '] em ordem ' + json(a.usadas[t])
         + ' · ' + rotuloB + ' [' + contar(b.usadas[t]) + '] em ordem ' + json(b.usadas[t]);
     }
-    if (conferirPlano && json(contagem(a.usadas[t])) !== json(contagem(b.usadasNoPlano[t]))) {
-      return 'contagem de ' + (t === 2 ? 'duplas' : 'trios') + ' no plano da sala: Sortear local [' + contar(a.usadas[t]) + '] · plano da sala [' + contar(b.usadasNoPlano[t]) + ']';
+    if (conferirPlano && json(a.usadas[t]) !== json(b.usadasNoPlano[t])) {
+      return 'lista de ' + (t === 2 ? 'duplas' : 'trios') + ' (plano): Sortear local [' + contar(a.usadas[t]) + '] em ordem ' + json(a.usadas[t])
+        + ' · ' + rotuloB + ' [' + contar(b.usadasNoPlano[t]) + '] em ordem ' + json(b.usadasNoPlano[t]);
     }
   }
   if (json(a.pote) !== json(b.pote)) return 'pote (espera/partidas): Sortear local ' + json(a.pote) + ' · ' + rotuloB + ' ' + json(b.pote);
@@ -374,12 +377,13 @@ export function paraFormatoAntigo(salvo) {
 }
 
 // Uma partida nos dois lados. caminho: 'placar' | 'sortear'. Devolve a diferença encontrada (texto) ou null.
-export async function jogarPartida(ctx, partida, lado, caminho, { previaCompleta = false } = {}) {
+// papel: quem encerra pelo placar da sala ('organizer' ou 'operator').
+export async function jogarPartida(ctx, partida, lado, caminho, { previaCompleta = false, papel = 'organizer' } = {}) {
   const { local, salaSortear, sorteio } = ctx;
   sorteio.partida = partida; sorteio.chamadas = [];
   local.venceuLado(lado);
   let organizador;
-  if (caminho === 'placar') organizador = terminarPeloPlacar(ctx, lado);
+  if (caminho === 'placar') organizador = terminarPeloPlacar(ctx, lado, papel);
   else { await terminarPeloSortearDaSala(ctx, salaSortear, lado); const snap = salaSortear.snapshot(); organizador = { plan: snap.plano, state: snap.estado }; }
   return conferir(ctx, organizador, caminho, { previaCompleta });
 }
@@ -401,8 +405,8 @@ export function conferir(ctx, organizador, caminho, { previaCompleta = false } =
   const salvo = local.salvo();
   const doServidor = servidor.ler('viewer');
   const rLocal = retrato(salvo.plano, salvo.estado);
-  const diferenca = diferencaEntre(rLocal, retrato(doServidor.plan, doServidor.state), 'sala (servidor)')
-    || diferencaEntre(rLocal, retrato(organizador.plan, organizador.state), caminho === 'placar' ? 'organizador (placar da sala)' : 'organizador (Sortear da sala)');
+  const diferenca = diferencaEntre(rLocal, retrato(doServidor.plan, doServidor.state), 'sala (servidor)', { conferirPlano: true })
+    || diferencaEntre(rLocal, retrato(organizador.plan, organizador.state), caminho === 'placar' ? 'organizador (placar da sala)' : 'organizador (Sortear da sala)', { conferirPlano: true });
   if (diferenca) return diferenca;
   // 3. prévia: a mesma entrada no Sortear local, no organizador e no visualizador
   const pLocal = previaDaJanela(local, salvo.plano, salvo.estado, previaCompleta);
@@ -435,13 +439,13 @@ export function fecharCombinacao(ctx) {
 }
 
 // Uma competição inteira (20 jogos): vencedor sorteado pela semente; ausências de A1 pelo Sortear da sala.
-// caminhos: 'placar' (todas as partidas terminam pelo placar da sala), 'sortear' (pelo Sortear da sala) ou
-// 'misturado' (sorteado a cada partida). 'misturado' esbarra numa falha que já existia antes da F-030 (o plano da
-// sala não recebe a lista de duplas gravada pelo Sortear da sala; ver tests/regras/sala-modelo2.test.mjs).
-// Devolve null ou { semente, partida, caminho, diferenca }.
+// caminhos: 'misturado' (padrão desde a F-031: o caminho de cada partida é sorteado pela semente), 'placar' (todas
+// as partidas terminam pelo placar da sala) ou 'sortear' (pelo Sortear da sala). A sequência de caminhos usada fica
+// em ctx.caminhos. Devolve null ou { semente, partida, caminho, diferenca }.
 // inicio: opções de iniciarCompeticao (ex.: sala no formato antigo).
-export async function jogarCompeticao(ctx, indice, { caminhos = indice % 2 ? 'placar' : 'sortear', volume = SALA_VOLUME, inicio = {} } = {}) {
+export async function jogarCompeticao(ctx, indice, { caminhos = 'misturado', volume = SALA_VOLUME, inicio = {} } = {}) {
   const semente = ctx.sementeBase + indice;
+  ctx.caminhos = [];
   await iniciarCompeticao(ctx, semente, inicio);
   const inicial = conferir(ctx, ctx.servidor.ler('organizer'), 'placar', { previaCompleta: true });
   if (inicial) return { semente, partida: 0, caminho: '(sala recém-criada)', diferenca: inicial };
@@ -456,6 +460,7 @@ export async function jogarCompeticao(ctx, indice, { caminhos = indice % 2 ? 'pl
     const lado = aleatorio() < 0.5 ? 0 : 1;
     const sorteado = aleatorio() < 0.5 ? 'placar' : 'sortear';
     const caminho = caminhos === 'misturado' ? sorteado : caminhos;
+    ctx.caminhos.push(caminho);
     const previaCompleta = partida % volume.previaCompletaACada === 0 || partida === volume.jogos;
     const diferenca = await jogarPartida(ctx, partida, lado, caminho, { previaCompleta });
     if (diferenca) return { semente, partida, caminho: caminho === 'placar' ? 'placar da sala' : 'Sortear da sala', diferenca };

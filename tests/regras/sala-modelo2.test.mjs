@@ -4,12 +4,14 @@
 // mesmo código da tela (lib/client/shared-session-logic.mjs); o Sortear da sala é o Sortear em modo organizador.
 //
 // Combinações (regra 38 dos requisitos): D1 desl/lig, D3 desl/lig, D6 lig, D13 desl, D16 lig, T1 desl, T5 e A1,
-// 20 competições de 20 jogos cada. Em cada competição, todas as partidas terminam pelo mesmo caminho (ímpares:
-// placar da sala; pares: Sortear da sala). Misturar os dois caminhos na mesma competição esbarra numa falha que já
-// existia antes da F-030 (ver o TODO no fim deste arquivo).
+// 20 competições de 20 jogos cada. Desde a F-031, dentro de uma mesma competição os dois caminhos de fim de partida
+// se misturam (placar da sala ou Sortear da sala, sorteado partida a partida pela semente), e a lista de duplas
+// guardada no plano da sala também é comparada, exatamente, com a do Sortear local. A falha que impedia isso
+// ("sala-plano-modelo2-desatualizado", que já existia antes da F-030) foi corrigida na F-031.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { abrirLink } from '../apoio/acoes.mjs';
+import { criarGerador, derivarSemente } from '../apoio/aleatorio.mjs';
 import {
   SALA_COMBINACOES, SALA_VOLUME, prepararCombinacao, jogarCompeticao, iniciarCompeticao, jogarPartida, conferir,
   errosDasJanelas, fecharCombinacao, retrato, terminarPeloPlacar, terminarPeloSortearDaSala, DuplasNoNode,
@@ -19,18 +21,25 @@ import {
 
 const texto = d => 'semente ' + d.semente + ', partida ' + d.partida + ' (' + d.caminho + '): ' + d.diferenca;
 const contagem = lista => lista.reduce((mapa, k) => ({ ...mapa, [k]: (mapa[k] || 0) + 1 }), {});
+// F-031: a sequência de caminhos tem a troca (ou o trecho) pedida, ex.: ['sortear', 'placar']
+const temTrecho = (caminhos, trecho) => caminhos.some((_, i) => trecho.every((c, j) => caminhos[i + j] === c));
 
 // ---------- as combinações da regra 38 ----------
 for (const id of SALA_COMBINACOES) {
   test('F-030 · sala × Sortear local · ' + id + ': ' + SALA_VOLUME.competicoes + ' competições de ' + SALA_VOLUME.jogos
-    + ' jogos (placar da sala e Sortear da sala) com os mesmos times, a mesma contagem, o mesmo pote e a mesma prévia', async () => {
+    + ' jogos (placar da sala e Sortear da sala misturados na mesma competição, F-031) com os mesmos times, a mesma contagem'
+    + ' (andamento e plano), o mesmo pote e a mesma prévia', async () => {
     const ctx = await prepararCombinacao(id);
     const diferencas = [], erros = [];
+    const trocas = { 'Sortear da sala → placar da sala e placar da sala → Sortear da sala': 0, 'Sortear, Sortear, placar': 0 };
     try {
       for (let i = 1; i <= SALA_VOLUME.competicoes; i++) {
         const d = await jogarCompeticao(ctx, i);
         if (d) diferencas.push(d);
         erros.push(...errosDasJanelas(ctx));
+        const c = ctx.caminhos.slice(0, d ? d.partida : undefined);
+        if (temTrecho(c, ['sortear', 'placar']) && temTrecho(c, ['placar', 'sortear'])) trocas['Sortear da sala → placar da sala e placar da sala → Sortear da sala']++;
+        if (temTrecho(c, ['sortear', 'sortear', 'placar'])) trocas['Sortear, Sortear, placar']++;
       }
     } finally { fecharCombinacao(ctx); }
     assert.deepEqual(erros, [], id + ': erros no console das janelas');
@@ -38,6 +47,7 @@ for (const id of SALA_COMBINACOES) {
       throw new Error(id + ': ' + diferencas.length + ' competição(ões) com diferença entre a sala e o Sortear local.\n'
         + diferencas.slice(0, 3).map(texto).join('\n\n'));
     }
+    for (const [trecho, competicoes] of Object.entries(trocas)) assert.ok(competicoes >= 1, id + ': nenhuma competição com ' + trecho);
   });
 }
 
@@ -178,13 +188,165 @@ test('F-030 · critério 31: as conferências da sala e do servidor aceitam a li
   } finally { fecharCombinacao(ctx); }
 });
 
-// ---------- falha conhecida (já existia antes da F-030; regra 40). Aprovada pelo usuário em 19/12/2026; correção: F-031 ----------
-test('Falha conhecida (nova, F-030; já existia antes): na sala, depois de uma partida terminada pelo Sortear da sala, o fim de partida pelo '
-  + 'placar da sala monta com a lista de duplas desatualizada do plano (plan.fases[i].modelo2), esquecendo as duplas gravadas pelo Sortear '
-  + 'da sala; a sala passa a montar times diferentes dos do Sortear local.', { todo: 'falha conhecida (sala-plano-modelo2-desatualizado; correção: F-031)' }, async () => {
+// ---------- ex-falha conhecida "sala-plano-modelo2-desatualizado" (achada na F-030; corrigida na F-031) ----------
+test('F-031 · na sala, depois de partidas terminadas pelo Sortear da sala, o fim de partida pelo placar da sala monta com a lista de duplas '
+  + 'completa (plano e andamento iguais) e a sala monta os mesmos times que o Sortear local (corrigida: sala-plano-modelo2-desatualizado)', async () => {
   const ctx = await prepararCombinacao('D3-desl');
   try {
     const d = await jogarCompeticao(ctx, 1, { caminhos: 'misturado' });
     assert.equal(d, null, d && texto(d));
+  } finally { fecharCombinacao(ctx); }
+});
+
+// ---------- F-031: casos montados à mão com troca de caminho (regra 15 e critérios 9 a 12 e 22) ----------
+// Uma troca simples (Sortear da sala → placar da sala) não pegava a falha, porque o placar regrava os times em
+// quadra; o que perdia duplas era a sequência Sortear, Sortear, placar (ou uma dupla repetida perder a contagem).
+const S = 'sortear', P = 'placar';
+const sortearLado = aleatorio => { const lado = aleatorio() < 0.5 ? 0 : 1; aleatorio(); return lado; };   // como jogarCompeticao
+
+// lista do formato atual no plano e no andamento da sala
+function listasDaSala(sala) {
+  const lista = m => (m.usadasPorFormato?.[String(m.tamanho)] || m.usadas || []).slice();
+  return { plano: lista(sala.plan.fases[0].modelo2), andamento: lista(sala.state.fases[0].modelo2) };
+}
+
+// joga os caminhos nos dois lados (Sortear local e sala), conferindo cada partida. Devolve, por partida, a sala
+// depois dela, o lado vencedor e as montagens. papeis: { [partida]: 'operator' } para o placar do operador.
+async function jogarSequencia(ctx, aleatorio, caminhos, { primeira = 1, papeis = {} } = {}) {
+  const feitas = [];
+  for (const [i, caminho] of caminhos.entries()) {
+    const partida = primeira + i, lado = sortearLado(aleatorio);
+    const d = await jogarPartida(ctx, partida, lado, caminho, { papel: papeis[partida] || 'organizer' });
+    assert.equal(d, null, 'partida ' + partida + ' (' + caminho + (papeis[partida] ? ', ' + papeis[partida] : '') + '): ' + d);
+    feitas.push({ partida, lado, caminho, sala: ctx.servidor.ler(), chamadas: ctx.sorteio.chamadas.slice() });
+  }
+  return feitas;
+}
+
+// conta 'chave×n' (resumo das opções da montagem) de volta em { chave: n }
+const vezesDasOpcoes = usadas => Object.fromEntries(usadas.map(x => [x.slice(0, x.lastIndexOf('×')), Number(x.slice(x.lastIndexOf('×') + 1))]));
+
+test('F-031 · casos à mão com troca de caminho (Dupla Modelo 2, D3 desligado): Sortear, Sortear, placar; Desfazer depois da troca; '
+  + 'sala antiga; lista incompleta de antes da correção; operador', async t => {
+  const ctx = await prepararCombinacao('D3-desl');
+  try {
+    await t.test('critério 9: a dupla formada numa partida pelo Sortear da sala está na lista e conta na montagem da partida seguinte pelo placar da sala', async () => {
+      const semente = ctx.sementeBase + 1;
+      await iniciarCompeticao(ctx, semente);
+      const feitas = await jogarSequencia(ctx, criarGerador(derivarSemente(semente, 2)), [S, S, P]);
+      const daPrimeira = listasDaSala(feitas[0].sala).andamento;
+      const montagem = feitas[2].chamadas.find(c => c.lado === 'placar da sala');
+      assert.ok(montagem, 'a partida 3 foi montada pelo placar da sala');
+      const vezes = vezesDasOpcoes(montagem.opcoes.usadas);
+      for (const [dupla, n] of Object.entries(contagem(daPrimeira))) assert.ok((vezes[dupla] || 0) >= n, dupla + ' (gravada pelo Sortear da sala) conta na montagem do placar: ' + (vezes[dupla] || 0) + ' de ' + n);
+      const fim = listasDaSala(feitas[2].sala);
+      assert.deepEqual(fim.plano, fim.andamento, 'plano e andamento com a mesma lista');
+      assert.deepEqual(fim.andamento.slice(0, daPrimeira.length), daPrimeira, 'nada sai da lista');
+    });
+
+    await t.test('critério 10: Desfazer logo depois de uma troca de caminho volta lista e contagem; a partida jogada de novo dá os mesmos times que o Sortear local', async () => {
+      for (const caminhos of [[S, S, P, P, S], [P, P, S, S, P]]) {
+        const nome = caminhos.slice(0, 3).join(', ');
+        const semente = ctx.sementeBase + 2;
+        await iniciarCompeticao(ctx, semente);
+        const aleatorio = criarGerador(derivarSemente(semente, 2));
+        await jogarSequencia(ctx, aleatorio, caminhos.slice(0, 2));
+        const antes = ctx.servidor.ler();
+        const [terceira] = await jogarSequencia(ctx, aleatorio, [caminhos[2]], { primeira: 3 });
+        const chamadaLocal = terceira.chamadas.find(c => c.lado === 'Sortear local');
+        assert.equal(ctx.servidor.desfazer().status, 200);
+        const desfeito = ctx.servidor.ler();
+        assert.deepEqual(retrato(desfeito.plan, desfeito.state), retrato(antes.plan, antes.state), nome + ': a sala volta à de antes da partida 3 (inclusive a lista do plano)');
+        assert.deepEqual(listasDaSala(desfeito), listasDaSala(antes), nome + ': lista com a contagem de antes');
+        assert.deepEqual(listasDaSala(desfeito).plano, listasDaSala(desfeito).andamento, nome + ': plano e andamento iguais depois do Desfazer');
+        // a partida 3 de novo, com o mesmo resultado e o mesmo sorteio (o Sortear local já está nela)
+        ctx.sorteio.partida = 3; ctx.sorteio.chamadas = [chamadaLocal];
+        let organizador;
+        if (caminhos[2] === P) organizador = terminarPeloPlacar(ctx, terceira.lado);
+        else { await terminarPeloSortearDaSala(ctx, ctx.salaSortear, terceira.lado); const snap = ctx.salaSortear.snapshot(); organizador = { plan: snap.plano, state: snap.estado }; }
+        assert.equal(conferir(ctx, organizador, caminhos[2], { previaCompleta: true }), null, nome + ': partida 3 jogada de novo');
+        await jogarSequencia(ctx, aleatorio, caminhos.slice(3), { primeira: 4 });
+      }
+    });
+
+    await t.test('critério 12: sala antiga (lista de antes da F-030) com os caminhos misturados monta sem erro e sem travar, igual ao Sortear local', async () => {
+      const d = await jogarCompeticao(ctx, 600, { caminhos: 'misturado', inicio: { jogosAntes: 6, converterParaSalaAntiga: true }, volume: { ...SALA_VOLUME, jogos: 14 } });
+      assert.equal(d, null, d && texto(d));
+      assert.ok(temTrecho(ctx.caminhos, [S, P]) && temTrecho(ctx.caminhos, [P, S]), 'os dois caminhos se alternaram: ' + ctx.caminhos.join(', '));
+      const fim = ctx.servidor.ler();
+      assert.equal(fim.state.fases[0].bloqueada, false, 'a fila não travou');
+      assert.equal(fim.state.historico.length, 6 + 14, 'todas as partidas jogadas');
+    });
+
+    await t.test('critério 22: sala com a lista incompleta (gravada antes da correção) continua montando; nada mais sai e as duplas que faltavam não voltam pelo histórico', async () => {
+      const semente = ctx.sementeBase + 3;
+      await iniciarCompeticao(ctx, semente);
+      const aleatorio = criarGerador(derivarSemente(semente, 2));
+      await jogarSequencia(ctx, aleatorio, [P, S, P, P]);
+      // tira da lista (plano e andamento) duas duplas já jogadas que não estão em quadra, como numa sala que as esqueceu
+      const sala = ctx.servidor.ler();
+      const naQuadra = r => retrato(r.plan, r.state).quadra.map(DuplasNoNode.chaveDupla);
+      const completa = listasDaSala(sala).andamento;
+      const esquecidas = [...new Set(completa)].filter(k => !naQuadra(sala).includes(k)).slice(0, 2);
+      assert.equal(esquecidas.length, 2, 'há duas duplas já jogadas fora da quadra');
+      let anterior = completa.filter(k => !esquecidas.includes(k));
+      for (const m of [sala.plan.fases[0].modelo2, sala.state.fases[0].modelo2]) { m.usadasPorFormato = { ...m.usadasPorFormato, 2: anterior.slice() }; m.usadas = m.usadasPorFormato['2']; }
+      ctx.servidor.gravar(sala.plan, sala.state, { commandId: 'lista-incompleta', commandType: 'state.update', beforeState: ctx.servidor.state });
+      // daqui em diante só a sala joga (ela já começou diferente do Sortear local, o que é esperado)
+      for (const [i, caminho] of [S, S, P, P, S].entries()) {
+        const lado = sortearLado(aleatorio);
+        ctx.sorteio.partida = 100 + i; ctx.sorteio.chamadas = [];
+        if (caminho === P) terminarPeloPlacar(ctx, lado); else await terminarPeloSortearDaSala(ctx, ctx.salaSortear, lado);
+        const depois = ctx.servidor.ler();
+        const { plano, andamento } = listasDaSala(depois);
+        const rotulo = 'partida ' + (5 + i) + ' (' + caminho + ')';
+        assert.deepEqual(plano, andamento, rotulo + ': plano e andamento iguais');
+        assert.deepEqual(andamento.slice(0, anterior.length), anterior, rotulo + ': a lista anterior continua no começo (nada sai)');
+        for (const k of andamento.slice(anterior.length)) assert.ok(naQuadra(depois).includes(k), rotulo + ': ' + k + ' entrou na lista sem ter entrado em quadra');
+        assert.equal(depois.state.fases[0].bloqueada, false, rotulo + ': a fila não travou');
+        anterior = andamento;
+      }
+      assert.deepEqual(errosDasJanelas(ctx), []);
+    });
+
+    await t.test('critério 22 (variante): só o plano atrasado e o andamento completo; a partida seguinte pelo placar da sala fica igual ao Sortear local', async () => {
+      const semente = ctx.sementeBase + 4;
+      await iniciarCompeticao(ctx, semente);
+      const aleatorio = criarGerador(derivarSemente(semente, 2));
+      const feitas = await jogarSequencia(ctx, aleatorio, [P, P, S, S]);
+      // o plano fica com a lista de depois da partida 2, como o Sortear da sala antigo deixava
+      const sala = ctx.servidor.ler(), atrasada = listasDaSala(feitas[1].sala).plano;
+      const m = sala.plan.fases[0].modelo2; m.usadasPorFormato = { ...m.usadasPorFormato, 2: atrasada }; m.usadas = m.usadasPorFormato['2'];
+      ctx.servidor.gravar(sala.plan, sala.state, { commandId: 'plano-atrasado', commandType: 'state.update', beforeState: ctx.servidor.state });
+      await jogarSequencia(ctx, aleatorio, [P, S, P], { primeira: 5 });
+    });
+
+    await t.test('regra 8: partida pelo Sortear da sala (organizador) e a seguinte pelo placar do operador: o servidor aceita e a lista fica completa', async () => {
+      const semente = ctx.sementeBase + 5;
+      await iniciarCompeticao(ctx, semente);
+      const feitas = await jogarSequencia(ctx, criarGerador(derivarSemente(semente, 2)), [S, S, P, S, P], { papeis: { 3: 'operator', 5: 'operator' } });
+      assert.deepEqual(ctx.servidor.recusas, [], 'nenhuma recusa do servidor');
+      const fim = listasDaSala(feitas.at(-1).sala);
+      assert.deepEqual(fim.plano, fim.andamento);
+    });
+    assert.deepEqual(errosDasJanelas(ctx), []);
+  } finally { fecharCombinacao(ctx); }
+});
+
+test('F-031 · critério 11: Trio Modelo 2 (T1 desligado) com os caminhos alternados: a lista de trios não perde trios e os times são iguais aos do Sortear local', async () => {
+  const ctx = await prepararCombinacao('T1-desl');
+  try {
+    const semente = ctx.sementeBase + 1;
+    const salvo = await iniciarCompeticao(ctx, semente);
+    const feitas = await jogarSequencia(ctx, criarGerador(derivarSemente(semente, 2)), [S, S, P, P, S, S, P, S, P, P, S, P]);
+    let anterior = listasDaSala({ plan: salvo.plano, state: salvo.estado }).andamento;
+    for (const f of feitas) {
+      const { plano, andamento } = listasDaSala(f.sala);
+      assert.deepEqual(plano, andamento, 'partida ' + f.partida + ': plano e andamento iguais');
+      assert.deepEqual(andamento.slice(0, anterior.length), anterior, 'partida ' + f.partida + ' (' + f.caminho + '): nenhum trio sai da lista');
+      assert.equal(new Set(andamento).size, andamento.length, 'partida ' + f.partida + ': trio sem repetição');
+      anterior = andamento;
+    }
+    assert.deepEqual(errosDasJanelas(ctx), []);
   } finally { fecharCombinacao(ctx); }
 });
