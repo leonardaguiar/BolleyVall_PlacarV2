@@ -1461,14 +1461,21 @@
     const model2 = !!(phase?.modelo2 || progress?.modelo2);
     const preview = model2 ? Fila.pedirPreviaModelo2(session.plan, session.state, redesenharResumoDepoisDaPrevia) : null;
     const previewPending = model2 && preview === undefined;
+    // F-033: a prévia são blocos (um por resultado) numa caixa própria; a lista numerada fica só para a fila
+    const previewBlocks = model2 ? DuplasModelo2.blocosDaPrevia(preview) : [];
     const queue = model2
-      ? DuplasModelo2.linhasDaPrevia(preview)
+      ? []
       : (progress?.fila || []).slice(0, 2).map(item => {
         const team = phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`;
         return team + (item.jogou ? ' · já jogou' : '');
       });
     $('sharedQueueTitle').textContent = model2 ? DuplasModelo2.TEXTOS_DA_PREVIA.titulo : 'Fila';
-    $('sharedQueueNote').hidden = !(model2 && queue.length);
+    const previewBox = $('sharedQueuePreview');
+    previewBox.replaceChildren();
+    previewBox.hidden = !previewBlocks.length;
+    Fila.desenharBlocosDaPrevia(previewBox, previewBlocks);
+    $('sharedQueueNote').textContent = DuplasModelo2.TEXTOS_DA_PREVIA.aviso;
+    $('sharedQueueNote').hidden = !previewBlocks.length;
     const cancelledSide = team => (Array.isArray(team) && team.length ? team.join(' + ') : 'sem participantes presentes');
     // F-002: " · Substituição: Lucas no lugar de Pedro; Carla no lugar de Lucas"
     const substitutionNote = match => Array.isArray(match.substituicoes) && match.substituicoes.length
@@ -1505,6 +1512,7 @@
     preencherResumoCompartilhado('sharedQueue', 'sharedQueueEmpty', queue,
       previewPending ? DuplasModelo2.TEXTOS_DA_PREVIA.calculando
         : model2 ? DuplasModelo2.TEXTOS_DA_PREVIA.vazia : 'Sem times aguardando.');
+    if (previewBlocks.length) $('sharedQueueEmpty').hidden = true;   // a lista fica vazia, mas há prévia
     preencherResumoCompartilhado('sharedHistory', 'sharedHistoryEmpty', historyRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedScores', 'sharedScoresEmpty', scoreRows, 'Nenhuma partida encerrada.');
     preencherResumoCompartilhado('sharedRanking', 'sharedRankingEmpty', ranking, 'O ranking aparece após a primeira partida.');

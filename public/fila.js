@@ -2312,7 +2312,7 @@ const Fila = (function () {
     }
   }
 
-  // F-029: prévia dos 3 times mais prováveis de entrar (regras em duplas-modelo2.js). Só lê plano e estado:
+  // F-029/F-033: prévia do que entra se cada time da quadra vencer (regras em duplas-modelo2.js). Só lê plano e estado:
   // nada vai para o estado, o Desfazer, o link ou o snapshot da sala.
   function previaModelo2(planoDaPrevia, estadoDaPrevia) {
     return DuplasModelo2.previaModelo2(DuplasModelo2.entradaDaPreviaModelo2(planoDaPrevia, estadoDaPrevia, aplicarDonosNasVagas));
@@ -2328,6 +2328,17 @@ const Fila = (function () {
     if (estado && $('tracker') && !$('tracker').hidden) renderizarFila();
   }
 
+  // F-033: um bloco por resultado ("Se A + B vencer" e as linhas de quem entra). Também usado pelo resumo do
+  // visualizador (sortear.js). Só textContent: há nomes digitados.
+  function desenharBlocosDaPrevia(caixa, blocos) {
+    blocos.forEach(({ titulo, linhas }) => {
+      const bloco = criar('div', 'previa-bloco');
+      bloco.appendChild(criar('div', 'previa-titulo', titulo));
+      linhas.forEach(texto => bloco.appendChild(criar('div', 'previa-linha', texto)));
+      caixa.appendChild(bloco);
+    });
+  }
+
   function renderizarPreviaModelo2(caixa) {
     const textos = DuplasModelo2.TEXTOS_DA_PREVIA;
     caixa.appendChild(criar('div', 'small', textos.titulo));
@@ -2335,13 +2346,9 @@ const Fila = (function () {
     const entrada = DuplasModelo2.entradaDaPreviaModelo2(plano, estado, aplicarDonosNasVagas);
     const previa = DuplasModelo2.pedirPreviaModelo2(entrada, redesenharFilaDepoisDaPrevia);
     if (previa === undefined) { caixa.appendChild(criar('div', 'small', textos.calculando)); return; }
-    const linhas = DuplasModelo2.linhasDaPrevia(previa);
-    if (!linhas.length) { caixa.appendChild(criar('div', 'etiqueta', textos.vazia.toLocaleUpperCase('pt-BR'))); return; }
-    linhas.forEach(texto => {
-      const linha = criar('div', 'linha');
-      linha.appendChild(criar('div', 'nome', texto));
-      caixa.appendChild(linha);
-    });
+    const blocos = DuplasModelo2.blocosDaPrevia(previa);
+    if (!blocos.length) { caixa.appendChild(criar('div', 'etiqueta', textos.vazia.toLocaleUpperCase('pt-BR'))); return; }
+    desenharBlocosDaPrevia(caixa, blocos);
     caixa.appendChild(criar('div', 'small', textos.aviso));
   }
 
@@ -2744,7 +2751,8 @@ const Fila = (function () {
     calcularTopTimes: calcularTopTimes,
     textoDaLinhaDoTopTimes: textoDaLinhaDoTopTimes,
     previaModelo2: previaModelo2,
-    pedirPreviaModelo2: pedirPreviaModelo2
+    pedirPreviaModelo2: pedirPreviaModelo2,
+    desenharBlocosDaPrevia: desenharBlocosDaPrevia
   };
 
 })();

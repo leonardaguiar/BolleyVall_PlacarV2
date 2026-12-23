@@ -166,6 +166,8 @@
   .shared-progress-content h2{margin:0 0 6px;font-size:13px;color:var(--ink);}
   .shared-progress-content ol{margin:0;padding-left:22px;color:var(--ink-dim);font-size:12px;line-height:1.55;}
   .shared-progress-content li{padding:2px 0;}
+  .shared-preview-block{margin-bottom:8px;color:var(--ink-dim);font-size:12px;line-height:1.55;overflow-wrap:anywhere;}
+  .shared-preview-title{color:var(--ink);font-weight:700;}
   .shared-inline-action{margin-left:8px;padding:3px 7px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit;font-size:11px;cursor:pointer;}
   .shared-inline-action:disabled{opacity:.5;cursor:wait;}
   .shared-progress-content p{margin:0;color:var(--ink-dim);font-size:12px;}
@@ -202,6 +204,8 @@
   .shared-confirm-dialog button{padding:8px 12px;border:1px solid var(--line);border-radius:7px;background:var(--bg);color:var(--ink);font:inherit;cursor:pointer;}
   .shared-confirm-dialog .shared-confirm-primary{background:#2F6FED;border-color:#2F6FED;color:#fff;font-weight:700;}
   @media(max-width:600px){.shared-scoreboard{min-height:50vh;grid-template-columns:1fr 60px 1fr;}.shared-team{padding:8px;gap:12px}.shared-center{min-width:60px;padding:4px}.shared-header{align-items:flex-start;flex-direction:column}.shared-control{bottom:54px;font-size:11px;}.shared-progress{left:calc(50% + 100px);right:auto;top:8px;bottom:auto;max-width:min(300px,calc(100dvh - 220px))}.shared-progress-content{max-height:min(46vh,calc(100vw - 160px))}}
+  /* F-033 · celular em pé: com o painel aberto, a barra de controle fica à esquerda dele (o painel começa em 50% + 100px), em qualquer altura */
+  @media(max-width:600px) and (orientation:portrait){.shared-viewer:has(.shared-progress[open]) .shared-control{left:calc(50% + 92px);transform:translateX(-100%);}}
  .reset-btn{
     position:absolute;top:8px;left:50%;transform:translateX(-50%);
     z-index:3;

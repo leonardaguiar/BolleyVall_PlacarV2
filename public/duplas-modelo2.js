@@ -29,8 +29,9 @@
 //
 // Aleatoriedade: opcoes.aleatorio (padrão Math.random), para os testes poderem repetir uma escolha.
 //
-// F-029: previaModelo2 (com entradaDaPreviaModelo2) calcula os 3 times mais prováveis de entrar na próxima
-// partida, sem gravar nada; a mesma entrada dá a mesma prévia no Sortear, na sala e no visualizador.
+// F-029/F-033: previaModelo2 (com entradaDaPreviaModelo2) calcula, para cada time que pode vencer a partida atual,
+// o que mais provavelmente entra em seguida, sem gravar nada; a mesma entrada dá a mesma prévia no Sortear, na
+// sala e no visualizador.
 (function (raiz, fabrica) {
   const modulo = fabrica();
   if (typeof module === 'object' && module.exports) module.exports = modulo;
@@ -352,16 +353,16 @@
   // ---------- F-029: prévia dos próximos times ----------
   // A prévia só informa: nada é gravado no estado (fica fora do Desfazer, do link e do snapshot da sala).
   // Para cada resultado possível da partida em quadra (vence o time 1 / vence o time 2), aplica o fim da
-  // partida numa cópia e roda proximaPartidaModelo2 várias vezes com um sorteio de semente fixa. Os times
-  // que mais aparecem formam a prévia, cada um com a sua chance: em quantas das simulações (dos dois resultados
-  // juntos) ele apareceu (F-032). Como dois times podem entrar na mesma simulação, as chances não somam 100%.
-  // A semente vem do hash da entrada: mesma entrada, mesma prévia em
+  // partida numa cópia e roda proximaPartidaModelo2 várias vezes com um sorteio de semente fixa.
+  // F-033: cada resultado é contado em separado. Uma possibilidade é tudo o que entra naquele resultado (um time,
+  // ou os dois juntos quando o vencedor sai), e a chance dela é em quantas das simulações daquele resultado ela
+  // apareceu. A semente vem do hash da entrada: mesma entrada, mesma prévia em
   // qualquer aparelho e em qualquer redesenho (placar e cronômetro não entram, então pontos não a mudam).
   // Nas telas, a prévia não é prioridade: pedirPreviaModelo2 calcula em segundo plano, em pedaços curtos, e a
   // tela mostra "Prévia sendo calculada…" até terminar (o toque em "Venceu" etc. não espera por ela).
 
   const REPETICOES_DA_PREVIA = 40;   // por resultado possível
-  const TIMES_NA_PREVIA = 3;
+  const POSSIBILIDADES_NA_PREVIA = 3;   // por resultado; havendo mais, a tela diz "ou outras combinações"
   const PREVIAS_GUARDADAS = 4;       // últimos cálculos em memória (ex.: Desfazer volta a uma entrada já vista)
   const FATIA_DA_PREVIA_MS = 8;      // tempo máximo de cada pedaço do cálculo em segundo plano
   const ESPERA_ANTES_DA_PREVIA_MS = 30;   // dá tempo de a tela se redesenhar antes do primeiro pedaço
@@ -503,6 +504,17 @@
     };
   }
 
+  // Ordena as possibilidades contadas num resultado (mais vezes primeiro; no empate, a que apareceu primeiro)
+  function resumoDoResultado(vencedor, contagem) {
+    const ordenadas = [...contagem.values()].sort((a, b) => b.vezes - a.vezes || a.ordem - b.ordem);
+    return {
+      vencedor: vencedor.slice(),
+      possibilidades: ordenadas.slice(0, POSSIBILIDADES_NA_PREVIA)
+        .map(item => ({ times: item.times, chance: item.vezes * 100 / REPETICOES_DA_PREVIA })),
+      temOutras: ordenadas.length > POSSIBILIDADES_NA_PREVIA
+    };
+  }
+
   // O cálculo em passos: cada "yield" é uma rodada de proximaPartidaModelo2. Rodado de uma vez (previaModelo2)
   // ou em pedaços (pedirPreviaModelo2), dá o mesmo resultado: a sequência do sorteio com semente é a mesma.
   function* passosDaPrevia(entrada, semente) {
@@ -510,45 +522,45 @@
     const ativos = entrada.participantes.filter(p => !ausentes.has(chavePessoa(p.n)));
     // troca para trios sem 6 pessoas ativas: a próxima partida continua em duplas (como reconstruirFila)
     const tamanhoProximo = entrada.tamanhoProximo === 3 && ativos.length < 6 ? 2 : entrada.tamanhoProximo;
-    const saida = { tamanho: tamanhoProximo || entrada.tamanho, times: [], chances: [] };
+    const saida = { tamanho: tamanhoProximo || entrada.tamanho, resultados: [] };
     const quadraValida = entrada.quadra.length === 2 && entrada.quadra.every(time => time.length);
     if (entrada.bloqueada || !quadraValida || ativos.length < 4) return saida;
 
-    const aleatorio = geradorComSemente(semente);
-    const contagem = new Map();   // chave do time -> { time, vezes, ordem }
+    const aleatorio = geradorComSemente(semente);   // um só para os dois lados: não mudar a ordem
+    const resultados = [];
     for (const lado of [0, 1]) {
       const opcoes = opcoesDoResultado(entrada, lado, ativos, tamanhoProximo, aleatorio);
+      const contagem = new Map();   // chave da possibilidade -> { times, vezes, ordem }
       for (let i = 0; i < REPETICOES_DA_PREVIA; i++) {
         const entram = proximaPartidaModelo2(opcoes);
-        (entram || []).forEach(time => {
-          const chave = chaveDupla(time);
-          const item = contagem.get(chave) || { time: time.map(nomeDe), vezes: 0, ordem: contagem.size };
+        if (entram && entram.length) {
+          // os mesmos times em ordem trocada são a mesma possibilidade
+          const chave = entram.map(chaveDupla).sort().join('&&');
+          const item = contagem.get(chave) || { times: entram.map(time => time.map(nomeDe)), vezes: 0, ordem: contagem.size };
           item.vezes++;
           contagem.set(chave, item);
-        });
+        }
         yield;
       }
+      // título com quem está jogando agora (quadraAntes, com substitutos), não com os donos das vagas
+      resultados.push(resumoDoResultado(entrada.quadraAntes[lado], contagem));
     }
-    const maisProvaveis = [...contagem.values()]
-      .sort((a, b) => b.vezes - a.vezes || a.ordem - b.ordem)
-      .slice(0, TIMES_NA_PREVIA);
-    const simulacoes = 2 * REPETICOES_DA_PREVIA;
-    saida.times = maisProvaveis.map(item => item.time);
-    saida.chances = maisProvaveis.map(item => item.vezes * 100 / simulacoes);
+    if (resultados.some(resultado => resultado.possibilidades.length)) saida.resultados = resultados;
     return saida;
   }
 
   // últimos cálculos, em memória (fora do estado): redesenhos com a mesma entrada não recalculam
   let previasGuardadas = [];   // [{ chave, resultado }], o mais recente primeiro
-  const copiarPrevia = previa => ({ tamanho: previa.tamanho, times: previa.times.map(time => time.slice()), chances: previa.chances.slice() });
+  const copiarPrevia = previa => JSON.parse(JSON.stringify(previa));   // só textos, números e booleanos
   const previaGuardada = chave => previasGuardadas.find(item => item.chave === chave)?.resultado || null;
   function guardarPrevia(chave, resultado) {
     previasGuardadas = [{ chave, resultado }].concat(previasGuardadas.filter(item => item.chave !== chave)).slice(0, PREVIAS_GUARDADAS);
   }
 
   // Cálculo inteiro, de uma vez (testes e comparação). entrada: a de entradaDaPreviaModelo2. Devolve
-  // { tamanho, times: [[nomes], ...], chances: [percentual, ...] } com até 3 times, do mais provável para o menos
-  // provável; chances[i] (0 a 100, sem arredondar) é a do times[i]. Listas vazias: nenhum time possível.
+  // { tamanho, resultados: [{ vencedor: [nomes], possibilidades: [{ times: [[nomes], ...], chance }], temOutras }] }:
+  // um resultado por time em quadra, na ordem da quadra, com até 3 possibilidades, da mais provável para a menos
+  // provável; chance de 0 a 100, sem arredondar. resultados vazio: nenhum time possível em nenhum resultado.
   // Devolve null se a entrada for null.
   function previaModelo2(entrada) {
     if (!entrada) return null;
@@ -599,24 +611,38 @@
   // textos da prévia, os mesmos no Sortear, no resumo do visualizador e no placar da sala
   const TEXTOS_DA_PREVIA = {
     titulo: 'Próximos times · prévia',
-    aviso: 'Prévia — pode mudar com o resultado da partida e com ausências.',
+    aviso: 'Prévia — pode mudar com ausências e outras alterações.',
     vazia: 'Sem times possíveis para a próxima partida.',
+    vaziaNoResultado: 'Sem times possíveis com este resultado.',
+    outras: 'ou outras combinações',
     calculando: 'Prévia sendo calculada…'
   };
 
-  // Texto da chance, de 5 em 5% (80 simulações não dão precisão maior). Quem arredondaria para 0 vira "<5%";
-  // "100%" só para quem apareceu em todas as simulações (os demais ficam em no máximo 95%).
+  // Texto da chance, de 5 em 5% (40 simulações não dão precisão maior). Quem arredondaria para 0 vira "<5%";
+  // quem não apareceu em todas as simulações fica em no máximo 95%.
   function textoDaChance(percentual) {
-    if (percentual >= 100) return '100%';
     const arredondado = Math.min(95, Math.round(percentual / 5) * 5);
     return arredondado ? arredondado + '%' : '<5%';
   }
 
-  // "Dupla: Ana + Bia · 35%" / "Trio: Ana + Bia + Caio · 35%", uma linha por time da prévia
-  function linhasDaPrevia(previa) {
+  // "Entram Ana + Bia e Caio + Duda · 60%" na primeira linha; "ou ..." nas seguintes. A possibilidade que apareceu
+  // em todas as simulações (só pode ser a única) vem sem percentual.
+  function linhaDaPossibilidade(possibilidade, posicao) {
+    const { times, chance } = possibilidade;
+    const comeco = posicao > 0 ? 'ou' : times.length > 1 ? 'Entram' : 'Entra';
+    return comeco + ' ' + times.map(time => time.join(' + ')).join(' e ') + (chance >= 100 ? '' : ' · ' + textoDaChance(chance));
+  }
+
+  // Textos da prévia para as telas: um bloco por resultado, [{ titulo: 'Se Ana + Bia vencer', linhas: [texto, ...] }].
+  // Lista vazia: não há prévia (a tela mostra TEXTOS_DA_PREVIA.vazia).
+  function blocosDaPrevia(previa) {
     if (!previa) return [];
-    const unidade = previa.tamanho === 3 ? 'Trio' : 'Dupla';
-    return previa.times.map((time, i) => unidade + ': ' + time.join(' + ') + ' · ' + textoDaChance(previa.chances[i]));
+    return previa.resultados.map(({ vencedor, possibilidades, temOutras }) => {
+      const linhas = possibilidades.map(linhaDaPossibilidade);
+      if (!linhas.length) linhas.push(TEXTOS_DA_PREVIA.vaziaNoResultado);
+      if (temOutras) linhas.push(TEXTOS_DA_PREVIA.outras);
+      return { titulo: 'Se ' + vencedor.join(' + ') + ' vencer', linhas };
+    });
   }
 
   // ---------- lista de referência ----------
@@ -808,7 +834,7 @@
     entradaDaPreviaModelo2,
     previaModelo2,
     pedirPreviaModelo2,
-    linhasDaPrevia,
+    blocosDaPrevia,
     TEXTOS_DA_PREVIA,
     gerarDuplasPossiveis,
     totalDeDuplas,

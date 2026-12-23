@@ -148,7 +148,7 @@ test('F-030 · visualizador: o plano que a sala envia leva os níveis, e a prév
     const visualizador = ctx.servidor.ler('viewer');
     const entrada = model2PreviewInputOf(visualizador.plan, visualizador.state);
     assert.deepEqual(entrada.niveis, { m1: 1, m2: 2, m3: 3, m4: 3, h1: 1, h2: 2, h3: 3, h4: 3 });
-    assert.equal(DuplasNoNode.previaModelo2(entrada).times.length, 3);
+    assert.equal(DuplasNoNode.previaModelo2(entrada).resultados.length, 2);
   } finally { fecharCombinacao(ctx); }
 });
 

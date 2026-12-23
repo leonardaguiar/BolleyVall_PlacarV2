@@ -490,7 +490,7 @@ export default function SharedSessionPage() {
     // ao terminar, desenha de novo (e lê a prévia já calculada); entrada mais nova interrompe a antiga
     DuplasModelo2.pedirPreviaModelo2(model2PreviewInput, () => setModel2PreviewDone(count => count + 1));
   }, [model2PreviewInput]);
-  const model2Preview = DuplasModelo2.linhasDaPrevia(model2PreviewResult);
+  const model2Preview = DuplasModelo2.blocosDaPrevia(model2PreviewResult);
   const queue = (isModel2 ? [] : (progress?.fila || [])).slice(0, 2).map(item => ({
     id: item.id,
     name: phase?.times?.[item.id]?.join(' + ') || `Time ${item.id + 1}`,
@@ -763,7 +763,12 @@ export default function SharedSessionPage() {
             {isModel2 ? (model2PreviewResult === undefined
               ? <p>{DuplasModelo2.TEXTOS_DA_PREVIA.calculando}</p>
               : model2Preview.length
-                ? <><ol>{model2Preview.map(line => <li key={line}>{line}</li>)}</ol><p>{DuplasModelo2.TEXTOS_DA_PREVIA.aviso}</p></>
+                ? <>{model2Preview.map((block, index) => (
+                  <div className="shared-preview-block" key={index}>
+                    <div className="shared-preview-title">{block.titulo}</div>
+                    {block.linhas.map((line, lineIndex) => <div key={lineIndex}>{line}</div>)}
+                  </div>
+                ))}<p>{DuplasModelo2.TEXTOS_DA_PREVIA.aviso}</p></>
                 : <p>{DuplasModelo2.TEXTOS_DA_PREVIA.vazia}</p>)
             : queue.length ?<ol>{queue.map((team, index) => <li key={`${team.name}-${index}`}>{team.name}{team.played ? ' · já jogou' : ''}{canControl && session.role !== 'organizer' && phase?.modo === 'fila' && <><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.togglePlayed', { teamId: team.id })}>{team.played ? 'Desmarcar' : 'Já jogou'}</button><button className="shared-inline-action" type="button" onClick={() => sendCommand('queue.skip', { teamId: team.id })}>Pular</button></>}</li>)}</ol> : <p>Sem times aguardando.</p>}
             {session.state?.gestao?.mensagem && <p className="shared-room-status" role="status">{session.state.gestao.mensagem}</p>}

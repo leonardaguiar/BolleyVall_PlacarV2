@@ -78,6 +78,9 @@
 
   .linha{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;}
   .linha .nome{flex:1;min-width:0;word-break:break-word;}
+  .previa-bloco{margin-top:10px;font-size:14px;line-height:1.5;overflow-wrap:anywhere;}
+  .previa-titulo{color:var(--ink);font-weight:700;}
+  .previa-linha{color:var(--ink-dim);}
   .proximo{border:1px solid var(--accent);border-radius:10px;padding:0 10px;}
   .jogou .nome{color:var(--ink-dim);text-decoration:line-through;}
   .vs{text-align:center;color:var(--ink-dim);}
@@ -170,7 +173,8 @@
       <h2 id="sharedQueueTitle">Fila</h2>
       <ol id="sharedQueue"></ol>
       <p class="small" id="sharedQueueEmpty" hidden>Sem times aguardando.</p>
-      <p class="small" id="sharedQueueNote" hidden>Prévia — pode mudar com o resultado da partida e com ausências.</p>
+      <div id="sharedQueuePreview" hidden></div>
+      <p class="small" id="sharedQueueNote" hidden></p>
     </section>
     <section class="shared-list">
       <h2>Histórico</h2>

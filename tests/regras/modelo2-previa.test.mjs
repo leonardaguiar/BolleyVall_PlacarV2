@@ -1,12 +1,13 @@
 // Grupo 1 · F-029: prévia "Próximos times · prévia" do Modelo 2 (public/duplas-modelo2.js: entradaDaPreviaModelo2 e
 // previaModelo2; public/fila.js: Fila.previaModelo2 e a tela da fila). Confere os critérios 16 a 19 da F-028
 // (deixados para a F-029) e a parte de prévia dos critérios 1 e 5:
-//  - até 3 times soltos, cada um com a chance (F-032), com o aviso de prévia, também quando o vencedor sai;
+//  - F-033: um bloco para cada time que pode vencer, com até 3 possibilidades (tudo o que entra naquele resultado),
+//    a chance dentro do resultado e o aviso de prévia;
 //  - mesma entrada -> mesma prévia (outro "aparelho" = outra cópia do módulo, sem cache), placar não muda a prévia;
 //  - muda com fim de partida, ausência, reativação e pessoa adicionada;
 //  - ausente nunca aparece;
 //  - nada é gravado (estado, Desfazer, link);
-//  - cada time previsto é uma das formações que a montagem real pode gerar.
+//  - cada possibilidade é uma das que a montagem real pode gerar naquele mesmo resultado.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -38,8 +39,46 @@ const DOZE = ['Ana', 'Bia', 'Caio', 'Duda', 'Eva', 'Fabi', 'Gil', 'Hugo', 'Iara'
 const chaveTime = nomes => nomes.map(chavePessoa).sort().join('|');
 const previaNoNode = (salvo, modulo = DuplasModelo2) => modulo.previaModelo2(modulo.entradaDaPreviaModelo2(salvo.plano, salvo.estado, null));
 const textoDaFila = s => s.el('trackerFila').textContent;
-// linhas da prévia na tela ("Dupla: A + B")
-const linhasNaTela = s => [...s.doc.querySelectorAll('#trackerFila .linha .nome')].map(n => n.textContent).filter(t => /^(Dupla|Trio): /.test(t));
+// blocos da prévia numa caixa da tela, na mesma forma de blocosDaPrevia: [{ titulo, linhas }]
+const blocosNaCaixa = caixa => [...caixa.querySelectorAll('.previa-bloco')].map(bloco => ({
+  titulo: bloco.querySelector('.previa-titulo').textContent,
+  linhas: [...bloco.querySelectorAll('.previa-linha')].map(linha => linha.textContent)
+}));
+const blocosNaTela = s => blocosNaCaixa(s.el('trackerFila'));
+const linhasNaTela = s => blocosNaTela(s).flatMap(bloco => bloco.linhas);
+// uma possibilidade sem depender da ordem dos times nem das pessoas
+const chavePossibilidade = times => times.map(chaveTime).sort().join(' x ');
+// todos os nomes em "quem entra" (os títulos ficam de fora)
+const nomesQueEntram = previa => previa.resultados.flatMap(r => r.possibilidades.flatMap(p => p.times.flat()));
+
+// Confere a forma da prévia, sem tela (vale para qualquer entrada com pelo menos um resultado possível)
+function conferirForma(previa, entrada, rotulo) {
+  const ausentes = new Set(entrada.ausentes);
+  assert.equal(previa.resultados.length, 2, rotulo + ': um bloco por time em quadra');
+  assert.deepEqual(previa.resultados.map(r => r.vencedor), entrada.quadraAntes, rotulo + ': vencedores na ordem da quadra');
+  previa.resultados.forEach(({ possibilidades, temOutras }) => {
+    assert.ok(possibilidades.length <= 3, rotulo + ': até 3 possibilidades');
+    if (temOutras) assert.equal(possibilidades.length, 3, rotulo + ': "outras" só com mais de 3');
+    const chaves = possibilidades.map(p => chavePossibilidade(p.times));
+    assert.equal(new Set(chaves).size, chaves.length, rotulo + ': possibilidade repetida');
+    const soma = possibilidades.reduce((total, p) => total + p.chance, 0);
+    assert.ok(soma <= 100 && (!temOutras || soma < 100), rotulo + ': soma das chances do resultado: ' + soma);
+    possibilidades.forEach(({ times, chance }, i) => {
+      assert.ok(chance > 0, rotulo + ': chance maior que 0');
+      assert.ok(i === 0 || chance <= possibilidades[i - 1].chance, rotulo + ': da mais provável para a menos provável');
+      times.forEach(time => assert.equal(time.length, previa.tamanho, rotulo + ': tamanho do time'));
+      const pessoas = times.flat().map(chavePessoa);
+      assert.equal(new Set(pessoas).size, pessoas.length, rotulo + ': pessoa repetida entre os que entram');
+      pessoas.forEach(pessoa => assert.ok(!ausentes.has(pessoa), rotulo + ': ausente ' + pessoa + ' entre os que entram'));
+    });
+  });
+  DuplasModelo2.blocosDaPrevia(previa).forEach(({ titulo, linhas }, lado) => {
+    assert.equal(titulo, 'Se ' + entrada.quadraAntes[lado].join(' + ') + ' vencer', rotulo + ': título');
+    assert.ok(!linhas.join(' ').includes('100%'), rotulo + ': "100%" não aparece');
+    if (linhas.length > 1) linhas.filter(l => l !== 'ou outras combinações')
+      .forEach(l => assert.match(l, / · (<5|5|[1-9][05])%$/, rotulo + ': chance no fim da linha'));
+  });
+}
 
 // Tentativa 2: a tela calcula a prévia em segundo plano ("Prévia sendo calculada…" até terminar)
 async function esperarPrevia(s, rotulo = 'prévia') {
@@ -54,25 +93,15 @@ async function conferirPreviaNaTela(s, rotulo) {
   assert.ok(texto.includes('Próximos times · prévia'), rotulo + ': título da prévia');
   assert.ok(!texto.includes('AGUARDANDO O FIM DA PARTIDA'), rotulo + ': etiqueta antiga não aparece com prévia');
   assert.ok(texto.includes('Pote · quem está há mais tempo sem jogar entra primeiro.'), rotulo + ': pote continua');
-  assert.ok(previa.times.length >= 1 && previa.times.length <= 3, rotulo + ': até 3 times');
-  assert.deepEqual(linhasNaTela(s), DuplasModelo2.linhasDaPrevia(previa), rotulo + ': tela = prévia calculada no Node');
-  assert.ok(texto.includes('Prévia — pode mudar com o resultado da partida e com ausências.'), rotulo + ': aviso de prévia');
-  linhasNaTela(s).forEach(linha => assert.match(linha, / · (<5|[1-9]?[05]|100)%$/, rotulo + ': chance no fim da linha'));
-  assert.equal(previa.chances.length, previa.times.length, rotulo + ': uma chance por time');
-  previa.chances.forEach((chance, i) => {
-    assert.ok(chance > 0 && chance <= 100, rotulo + ': chance entre 0 e 100');
-    assert.ok(i === 0 || chance <= previa.chances[i - 1], rotulo + ': do mais provável para o menos provável');
-  });
-  previa.times.forEach(time => {
-    assert.equal(time.length, previa.tamanho, rotulo + ': tamanho do time');
-    assert.equal(new Set(time.map(chavePessoa)).size, time.length, rotulo + ': pessoa repetida no time');
-    time.forEach(nome => assert.ok(!q.ausentes.has(chavePessoa(nome)), rotulo + ': ausente ' + nome + ' na prévia'));
-  });
+  assert.deepEqual(blocosNaTela(s), DuplasModelo2.blocosDaPrevia(previa), rotulo + ': tela = prévia calculada no Node');
+  assert.ok(texto.includes('Prévia — pode mudar com ausências e outras alterações.'), rotulo + ': aviso de prévia');
+  conferirForma(previa, DuplasModelo2.entradaDaPreviaModelo2(s.salvo().plano, s.salvo().estado, null), rotulo);
+  assert.deepEqual(previa.resultados.map(r => r.vencedor), q.quadra.map(id => [...q.times[id]]), rotulo + ': títulos = times da quadra');
   return previa;
 }
 
-// Todas as formações que a montagem real pode gerar a partir do estado salvo (os dois resultados, muitas rodadas
-// com Math.random), usando as mesmas opções da prévia.
+// Todas as possibilidades que a montagem real pode gerar a partir do estado salvo (muitas rodadas com Math.random),
+// usando as mesmas opções da prévia. Devolve um conjunto por lado vencedor.
 function formacoesPossiveis(salvo, rodadas = 300) {
   const entrada = DuplasModelo2.entradaDaPreviaModelo2(salvo.plano, salvo.estado, null);
   const q = { plano: salvo.plano, estado: salvo.estado };
@@ -80,8 +109,8 @@ function formacoesPossiveis(salvo, rodadas = 300) {
   const ativos = entrada.participantes.filter(p => !ausentes.has(chavePessoa(p.n)));
   const fase = q.estado.fases[q.estado.faseAtual];
   const historico = q.estado.historico || [];
-  const possiveis = new Set();
-  [0, 1].forEach(lado => {
+  return [0, 1].map(lado => {
+    const possiveis = new Set();
     const vencedor = entrada.quadra[lado], perdedor = entrada.quadra[1 - lado];
     // fim da partida como fila.js: espera, histórico, usadas
     const emQuadra = new Set(entrada.quadraAntes.flat().map(chavePessoa));
@@ -102,20 +131,19 @@ function formacoesPossiveis(salvo, rodadas = 300) {
         usadas: entrada.usadasPorFormato[tamanho].concat(entrada.quadra.map(chaveTime).filter(k => !entrada.usadasPorFormato[tamanho].includes(k))), vencedoras,
         evitarJuntos: DuplasModelo2.timesPerdedoresSemJogar(novoHistorico)
       });
-      (entram || []).forEach(time => possiveis.add(chaveTime(time.map(p => p.n))));
+      if (entram) possiveis.add(chavePossibilidade(entram.map(time => time.map(p => p.n))));
     }
+    return possiveis;
   });
-  return possiveis;
 }
 
-test('F-029 · Dupla Modelo 2: a tela mostra até 3 duplas da prévia, com a chance e o aviso; tela = cálculo no Node', async () => {
+test('F-029 · Dupla Modelo 2: a tela mostra os dois blocos da prévia, com a chance e o aviso; tela = cálculo no Node', async () => {
   const s = await Sortear.abrir({ semente: 29 });
   try {
     assert.ok((await s.sortear({ modo: 'dupla-modelo2', misto: false, pessoas: OITO })).ok);
     s.vencedorPermanece(true);
     const previa = await conferirPreviaNaTela(s, 'início');
     assert.equal(previa.tamanho, 2);
-    assert.equal(previa.times.length, 3);
     for (let jogo = 1; jogo <= 6; jogo++) { s.venceuLado(jogo % 2); await conferirPreviaNaTela(s, 'jogo ' + jogo); }
     assert.deepEqual(s.erros(), []);
   } finally { s.fechar(); }
@@ -147,16 +175,17 @@ test('F-029 · a prévia não muda com o placar e muda com fim de partida, ausê
     assert.ok((await s.sortear({ modo: 'dupla-modelo2', misto: false, pessoas: OITO })).ok);
     const entradaDe = () => JSON.stringify(DuplasModelo2.entradaDaPreviaModelo2(s.salvo().plano, s.salvo().estado, null));
     await esperarPrevia(s);
-    const inicial = linhasNaTela(s), entradaInicial = entradaDe();
+    const inicial = blocosNaTela(s), entradaInicial = entradaDe();
 
     // placar marcado e novo desenho: a mesma prévia
     s.gravarPlacar(7, 5);
     s.win.Fila.carregar();
-    assert.deepEqual(linhasNaTela(s), inicial, 'placar não muda a prévia');
+    assert.equal(inicial.length, 2);
+    assert.deepEqual(blocosNaTela(s), inicial, 'placar não muda a prévia');
     assert.equal(entradaDe(), entradaInicial);
 
     // ausência de quem aparece na prévia: ele sai da prévia
-    const alvo = previaNoNode(s.salvo()).times[0][0];
+    const alvo = nomesQueEntram(previaNoNode(s.salvo()))[0];
     s.ausentarPorNome(alvo);
     assert.notEqual(entradaDe(), entradaInicial, 'ausência muda a entrada');
     await esperarPrevia(s, 'depois da ausência');
@@ -219,42 +248,52 @@ test('F-029 · a prévia não é gravada: estado, Desfazer e link continuam igua
   } finally { s.fechar(); }
 });
 
-test('F-029 · cada time previsto é uma das formações que a montagem real pode gerar (vencedor fica e vencedor sai)', async () => {
+test('F-029/F-033 · cada possibilidade é uma das que a montagem real gera naquele resultado, e o que entra segue o formato do bloco', async () => {
   for (const permanece of [true, false]) {
     const s = await Sortear.abrir({ semente: permanece ? 33 : 34 });
     const sorte = criarGerador(permanece ? 330 : 340);
     try {
       assert.ok((await s.sortear({ modo: 'dupla-modelo2', misto: false, pessoas: OITO })).ok);
       s.vencedorPermanece(permanece);
-      let acertos = 0, jogos = 0;
+      let acertos = 0;
       for (let jogo = 1; jogo <= 10; jogo++) {
+        const rotulo = (permanece ? 'fica' : 'sai') + ', jogo ' + jogo;
         const salvo = s.salvo();
-        const previa = await conferirPreviaNaTela(s, (permanece ? 'fica' : 'sai') + ', jogo ' + jogo);
+        const previa = await conferirPreviaNaTela(s, rotulo);
         const possiveis = formacoesPossiveis(salvo);
-        // vencedor sai: continuam até 3 times soltos (menos só se não existirem 3 formações possíveis)
-        if (!permanece) assert.equal(previa.times.length, Math.min(3, possiveis.size), 'vencedor sai: 3 times soltos quando existem; possíveis: ' + [...possiveis].join(', '));
-        previa.times.forEach(time => assert.ok(possiveis.has(chaveTime(time)), 'jogo ' + jogo + ': ' + time.join(' + ') + ' não é formação possível'));
-        // o time que de fato entra costuma estar na prévia (informativo; a prévia não obriga nada)
+        previa.resultados.forEach((resultado, lado) => {
+          assert.ok(resultado.possibilidades.length, rotulo + ': há times possíveis');
+          resultado.possibilidades.forEach(({ times }) => assert.ok(possiveis[lado].has(chavePossibilidade(times)),
+            rotulo + ', lado ' + lado + ': ' + times.map(t => t.join(' + ')).join(' e ') + ' não é possibilidade deste resultado'));
+        });
+        const fase = salvo.estado.fases[salvo.estado.faseAtual];
         const lado = sorte() < 0.5 ? 0 : 1;
-        const antes = new Set(s.consulta().quadra.map(id => chaveTime(s.consulta().times[id])));
+        const vencedorFica = permanece && (Number(fase.sequencia[fase.quadra[lado]]) || 1) < 2;
+        const doVencedor = previa.resultados[lado].possibilidades;
+        doVencedor.forEach(p => assert.equal(p.times.length, vencedorFica ? 1 : 2, rotulo + ': um time ou dois'));
+        const chaveVencedor = chaveTime(previa.resultados[lado].vencedor);
         s.venceuLado(lado);
-        const entraram = s.consulta().quadra.map(id => chaveTime(s.consulta().times[id])).filter(k => !antes.has(k));
-        const previstos = new Set(previa.times.map(chaveTime));
-        entraram.forEach(k => { jogos++; if (previstos.has(k)) acertos++; });
+        // critério 15: o que entrou na quadra segue o formato do bloco do vencedor
+        const naQuadra = s.consulta().quadra.map(id => [...s.consulta().times[id]]);
+        assert.equal(naQuadra.some(time => chaveTime(time) === chaveVencedor), vencedorFica, rotulo + ': vencedor fica ou sai');
+        const entraram = naQuadra.filter(time => chaveTime(time) !== chaveVencedor);
+        assert.equal(entraram.length, doVencedor[0].times.length, rotulo + ': quantos times entraram');
+        entraram.forEach(time => assert.equal(time.length, previa.tamanho));
+        // informativo: a prévia não obriga nada
+        if (doVencedor.some(p => chavePossibilidade(p.times) === chavePossibilidade(entraram))) acertos++;
       }
-      console.log(`  F-029 · ${permanece ? 'vencedor fica' : 'vencedor sai'}: ${acertos} de ${jogos} times que entraram estavam na prévia`);
+      console.log(`  F-029 · ${permanece ? 'vencedor fica' : 'vencedor sai'}: em ${acertos} de 10 jogos, o que entrou estava no bloco do vencedor`);
       assert.deepEqual(s.erros(), []);
     } finally { s.fechar(); }
   }
 });
 
-test('F-029 · Trio Modelo 2 com 12 pessoas: 3 trios na prévia e tempo do cálculo', async () => {
+test('F-029 · Trio Modelo 2 com 12 pessoas: trios na prévia e tempo do cálculo', async () => {
   const s = await Sortear.abrir({ semente: 35 });
   try {
     assert.ok((await s.sortear({ modo: 'trio-modelo2', misto: true, pessoas: DOZE, regraMax: 'ate', maxHomens: 2 })).ok);
     const previa = await conferirPreviaNaTela(s, 'trio 12');
     assert.equal(previa.tamanho, 3);
-    assert.equal(previa.times.length, 3);
     const tempos = [];
     for (let jogo = 0; jogo < 5; jogo++) {
       const salvo = s.salvo();
@@ -281,9 +320,9 @@ test('F-029 · sem times possíveis (menos de 4 pessoas ativas): a tela mostra o
     s.ausentarPorNome('Paula');
     s.ausentarPorNome('Gerson');
     const previa = previaNoNode(s.salvo());
-    assert.deepEqual(previa.times, []);
-    assert.deepEqual(previa.chances, []);
+    assert.deepEqual(previa.resultados, []);
     await esperarPrevia(s);
+    assert.deepEqual(blocosNaTela(s), [], 'sem blocos');
     assert.ok(textoDaFila(s).includes('SEM TIMES POSSÍVEIS PARA A PRÓXIMA PARTIDA'));
     assert.ok(!textoDaFila(s).includes('Prévia — pode mudar'), 'sem aviso quando não há prévia');
     assert.deepEqual(s.erros(), []);
@@ -308,8 +347,11 @@ test('F-029 · entrada da prévia: troca de vagas voltam aos donos numa cópia (
   assert.deepEqual(entrada.quadra, [['Ana', 'Bia'], ['Caio', 'Duda']]);
   assert.deepEqual({ plano, estado }, copia, 'plano e estado intactos');
   const previa = DuplasModelo2.previaModelo2(entrada);
-  // vencedor fica: o time que entra nunca tem Ana+Bia nem Caio+Duda inteiros como adversário de si mesmo
-  previa.times.forEach(time => assert.equal(new Set(time).size, 2));
+  // F-033, regra 2: o título tem quem está jogando agora (Eva), e a simulação usa a dona da vaga (Bia)
+  assert.deepEqual(DuplasModelo2.blocosDaPrevia(previa).map(b => b.titulo), ['Se Ana + Eva vencer', 'Se Caio + Duda vencer']);
+  conferirForma(previa, entrada, 'substituição');
+  // Ana + Bia (com a dona de volta) ficam se vencerem: nenhuma das duas está entre quem entra
+  assert.ok(previa.resultados[0].possibilidades.every(p => p.times.length === 1 && !p.times.flat().some(n => ['Ana', 'Bia'].includes(n))));
   const semModelo2 = structuredClone(plano); delete semModelo2.fases[0].modelo2;
   assert.equal(DuplasModelo2.entradaDaPreviaModelo2(semModelo2, estado, devolver), null);
   assert.equal(DuplasModelo2.previaModelo2(null), null);
@@ -326,27 +368,133 @@ test('F-029 · resumo do visualizador da sala: título "Próximos times · prév
     organizador.ausentarPorNome('Carol');
     await esperarPrevia(organizador);
     const salvo = organizador.salvo();
-    const linhasDoOrganizador = linhasNaTela(organizador);
+    const blocosDoOrganizador = blocosNaTela(organizador);
     const sala = { id: ID_SALA, role: 'viewer', status: 'active', revision: 7, plan: salvo.plano, state: salvo.estado };
     const fetch = async endereco => (endereco === `/api/sessions/${ID_SALA}`
       ? { ok: true, status: 200, json: async () => structuredClone(sala) }
       : { ok: false, status: 400, json: async () => ({ error: 'não esperado' }) });
     visualizador = await Sortear.abrir({ semente: 77, hash: `?visualizador=${ID_SALA}#visualizador=${TOKEN}`, fetch });
-    await esperarAte(() => visualizador.el('sharedQueue').children.length > 0, { descricao: 'prévia no resumo do visualizador' });
+    await esperarAte(() => visualizador.el('sharedQueuePreview').children.length > 0, { descricao: 'prévia no resumo do visualizador' });
     assert.equal(visualizador.el('sharedQueueTitle').textContent, 'Próximos times · prévia');
-    assert.deepEqual([...visualizador.el('sharedQueue').children].map(li => li.textContent), linhasDoOrganizador);
+    assert.equal(blocosDoOrganizador.length, 2);
+    assert.deepEqual(blocosNaCaixa(visualizador.el('sharedQueuePreview')), blocosDoOrganizador);
+    assert.equal(visualizador.el('sharedQueuePreview').hidden, false);
+    assert.equal(visualizador.el('sharedQueue').children.length, 0, 'a lista numerada não é usada no Modelo 2');
+    assert.equal(visualizador.el('sharedQueueEmpty').hidden, true, 'sem mensagem de "sem times"');
     assert.equal(visualizador.el('sharedQueueNote').hidden, false);
-    assert.ok(!linhasDoOrganizador.join(' ').includes('Carol'), 'ausente fora da prévia');
+    assert.equal(visualizador.el('sharedQueueNote').textContent, 'Prévia — pode mudar com ausências e outras alterações.');
+    assert.ok(!blocosDoOrganizador.flatMap(b => b.linhas).join(' ').includes('Carol'), 'ausente fora da prévia');
     assert.deepEqual(visualizador.erros(), []);
     assert.deepEqual(organizador.erros(), []);
   } finally { organizador.fechar(); if (visualizador) visualizador.fechar(); }
 });
 
-test('F-032 · texto da chance: de 5 em 5%, "<5%" quando daria 0 e "100%" só para quem apareceu em todas', () => {
-  const linha = chance => DuplasModelo2.linhasDaPrevia({ tamanho: 2, times: [['Ana', 'Bia']], chances: [chance] })[0];
-  const casos = [[1.25, '<5%'], [2.5, '5%'], [35, '35%'], [36.25, '35%'], [38.75, '40%'], [97.5, '95%'], [98.75, '95%'], [100, '100%']];
-  casos.forEach(([chance, texto]) => assert.equal(linha(chance), 'Dupla: Ana + Bia · ' + texto, 'chance ' + chance));
-  assert.equal(DuplasModelo2.linhasDaPrevia({ tamanho: 3, times: [['A', 'B', 'C']], chances: [50] })[0], 'Trio: A + B + C · 50%');
+test('F-032/F-033 · textos dos blocos: 1, 2, 3 e mais de 3 possibilidades, um time ou dois, trio, chance e resultado sem times', () => {
+  const blocos = (possibilidades, temOutras = false) => DuplasModelo2.blocosDaPrevia({
+    tamanho: 2,
+    resultados: [{ vencedor: ['Ana', 'Bia'], possibilidades, temOutras }, { vencedor: ['Caio', 'Duda'], possibilidades: [], temOutras: false }]
+  });
+  const linhas = (...args) => blocos(...args)[0].linhas;
+  const X = ['Eva', 'Gil'], Y = ['Hugo', 'Lia'];
+  assert.deepEqual(blocos([{ times: [X], chance: 100 }]), [
+    { titulo: 'Se Ana + Bia vencer', linhas: ['Entra Eva + Gil'] },
+    { titulo: 'Se Caio + Duda vencer', linhas: ['Sem times possíveis com este resultado.'] }
+  ]);
+  assert.deepEqual(linhas([{ times: [X, Y], chance: 100 }]), ['Entram Eva + Gil e Hugo + Lia']);
+  assert.deepEqual(linhas([{ times: [['A', 'B', 'C'], ['D', 'E', 'F']], chance: 100 }]), ['Entram A + B + C e D + E + F']);
+  assert.deepEqual(linhas([{ times: [X], chance: 60 }, { times: [Y], chance: 40 }]), ['Entra Eva + Gil · 60%', 'ou Hugo + Lia · 40%']);
+  const tres = [{ times: [X, Y], chance: 50 }, { times: [Y, X], chance: 30 }, { times: [X, Y], chance: 10 }];
+  assert.deepEqual(linhas(tres), ['Entram Eva + Gil e Hugo + Lia · 50%', 'ou Hugo + Lia e Eva + Gil · 30%', 'ou Eva + Gil e Hugo + Lia · 10%']);
+  assert.deepEqual(linhas(tres, true).slice(3), ['ou outras combinações']);
+  // arredondamento de 5 em 5%; única que não saiu em todas as simulações mostra o percentual
+  [[1.25, '<5%'], [2.5, '5%'], [35, '35%'], [36.25, '35%'], [38.75, '40%'], [97.5, '95%'], [98.75, '95%']]
+    .forEach(([chance, texto]) => assert.deepEqual(linhas([{ times: [X], chance }]), ['Entra Eva + Gil · ' + texto], 'chance ' + chance));
+  assert.deepEqual(DuplasModelo2.blocosDaPrevia({ tamanho: 2, resultados: [] }), []);
+  assert.deepEqual(DuplasModelo2.blocosDaPrevia(null), []);
+  assert.deepEqual(DuplasModelo2.blocosDaPrevia(undefined), []);
+});
+
+// ---------- F-033: entradas montadas à mão (sem abrir o Sortear) ----------
+
+// pessoas: "Ana:F" ou "Ana"; quadra: os dois times; "extra" muda qualquer campo da entrada
+function entradaManual(pessoas, quadra, extra = {}) {
+  const participantes = pessoas.map(p => { const [n, g] = p.split(':'); return { n, g: g || null }; });
+  const emQuadra = new Set(quadra.flat());
+  const tamanho = quadra[0].length;
+  return {
+    participantes, ausentes: [], niveis: {},
+    stats: Object.fromEntries(participantes.map(p => [chavePessoa(p.n), { espera: emQuadra.has(p.n) ? 0 : 1, partidas: emQuadra.has(p.n) ? 1 : 0 }])),
+    quadraAntes: quadra, quadra, sequencias: [1, 1], permanece: true, tamanho, tamanhoProximo: null,
+    misto: false, cap: null, capConfiguracao: null, usadasPorFormato: { 2: [], 3: [], [tamanho]: quadra.map(chaveTime) },
+    vencedoras: [], perdedoresSemJogar: [], bloqueada: false, ...extra
+  };
+}
+const NOVE = ['Ana', 'Bia', 'Caio', 'Duda', 'Eva', 'Fabi', 'Gil', 'Hugo', 'Iara'];
+const DUPLAS = [['Ana', 'Bia'], ['Caio', 'Duda']];
+const TRIOS = [['Ana', 'Bia', 'Caio'], ['Duda', 'Eva', 'Fabi']];
+
+// calcula, confere a forma e quantos times entram em cada bloco
+function conferirQuantos(rotulo, entrada, quantos, tamanho) {
+  const previa = DuplasModelo2.previaModelo2(entrada);
+  conferirForma(previa, entrada, rotulo);
+  assert.equal(previa.tamanho, tamanho, rotulo + ': tamanho');
+  previa.resultados.forEach(({ vencedor, possibilidades }, lado) => {
+    assert.ok(possibilidades.length, rotulo + ': lado ' + lado + ' tem possibilidades');
+    possibilidades.forEach(({ times }) => {
+      assert.equal(times.length, quantos[lado], rotulo + ': times que entram, lado ' + lado);
+      if (quantos[lado] === 1) assert.ok(!times.flat().some(nome => vencedor.includes(nome)), rotulo + ': quem fica não entra de novo');
+    });
+  });
+  return previa;
+}
+
+test('F-033 · caso real: 5 pessoas, misto, Lucas + Ana saem depois do jogo; cada resultado mostra o que entra, sem percentual', () => {
+  // jogo 1: Lucas + Ana venceram Paula + João, com Juliana fora; no jogo 2 (em quadra), Juliana + João entraram
+  const entrada = entradaManual(['Lucas:M', 'Ana:F', 'Juliana:F', 'João:M', 'Paula:F'], [['Lucas', 'Ana'], ['Juliana', 'João']], {
+    misto: true, sequencias: [2, 1], vencedoras: ['ana|lucas'], perdedoresSemJogar: ['joão|paula'],
+    usadasPorFormato: { 2: ['ana|lucas', 'joão|paula', 'joão|juliana'], 3: [] },
+    stats: { lucas: { espera: 0, partidas: 1 }, ana: { espera: 0, partidas: 1 }, joão: { espera: 0, partidas: 1 },
+      juliana: { espera: 1, partidas: 0 }, paula: { espera: 0, partidas: 1 } }
+  });
+  assert.deepEqual(DuplasModelo2.blocosDaPrevia(DuplasModelo2.previaModelo2(entrada)), [
+    { titulo: 'Se Lucas + Ana vencer', linhas: ['Entram Paula + João e Juliana + Lucas'] },
+    { titulo: 'Se Juliana + João vencer', linhas: ['Entra Paula + Lucas'] }
+  ]);
+  conferirQuantos('caso real', entrada, [2, 1], 2);
+});
+
+test('F-033 · um time ou dois em cada bloco: vencedor permanece, 2ª vitória seguida, trio com 6 ativos e troca de formato', () => {
+  const oito = NOVE.slice(0, 8);
+  conferirQuantos('dupla, permanece', entradaManual(oito, DUPLAS), [1, 1], 2);
+  conferirQuantos('dupla, não permanece', entradaManual(oito, DUPLAS, { permanece: false }), [2, 2], 2);
+  conferirQuantos('dupla, lado 1 na 2ª vitória', entradaManual(oito, DUPLAS, { sequencias: [1, 2] }), [1, 2], 2);
+  conferirQuantos('trio com 7', entradaManual(NOVE.slice(0, 7), TRIOS), [1, 1], 3);
+  conferirQuantos('trio com 9', entradaManual(NOVE, TRIOS), [1, 1], 3);
+  conferirQuantos('trio com 6', entradaManual(NOVE.slice(0, 6), TRIOS), [2, 2], 3);
+  conferirQuantos('trio com 7 e 1 ausente', entradaManual(NOVE.slice(0, 7), TRIOS, { ausentes: ['gil'] }), [2, 2], 3);
+  // os títulos continuam com os times atuais (conferirForma) e os times que entram já têm o tamanho novo
+  conferirQuantos('de dupla para trio', entradaManual(oito, DUPLAS, { tamanhoProximo: 3 }), [2, 2], 3);
+  conferirQuantos('de trio para dupla', entradaManual(NOVE, TRIOS, { tamanhoProximo: 2 }), [2, 2], 2);
+  conferirQuantos('para trio com 5 ativos: continua em duplas', entradaManual(NOVE.slice(0, 5), DUPLAS, { tamanhoProximo: 3 }), [2, 2], 2);
+});
+
+test('F-033 · muitas possibilidades: 3 no máximo e "ou outras combinações"; ausente em quadra segue no título e não entra', () => {
+  const muitas = DuplasModelo2.previaModelo2(entradaManual(NOVE, DUPLAS, { permanece: false }));
+  assert.ok(muitas.resultados.some(r => r.temOutras), 'com 9 pessoas iguais há mais de 3 possibilidades');
+  DuplasModelo2.blocosDaPrevia(muitas).forEach(({ linhas }, lado) =>
+    assert.equal(linhas.at(-1) === 'ou outras combinações', muitas.resultados[lado].temOutras));
+
+  const comAusente = entradaManual(NOVE.slice(0, 8), DUPLAS, { ausentes: ['bia'], permanece: false });
+  const previa = DuplasModelo2.previaModelo2(comAusente);
+  conferirForma(previa, comAusente, 'ausente em quadra');
+  assert.equal(DuplasModelo2.blocosDaPrevia(previa)[0].titulo, 'Se Ana + Bia vencer');
+  assert.ok(!nomesQueEntram(previa).includes('Bia'));
+});
+
+test('F-033 · nenhum resultado possível: sem blocos (menos de 4 ativos, fila travada, quadra incompleta)', () => {
+  [entradaManual(NOVE.slice(0, 5), DUPLAS, { ausentes: ['ana', 'bia'] }), entradaManual(NOVE, DUPLAS, { bloqueada: true }),
+    entradaManual(NOVE, DUPLAS, { quadraAntes: [DUPLAS[0]], quadra: [DUPLAS[0]] })]
+    .forEach(entrada => assert.deepEqual(DuplasModelo2.previaModelo2(entrada).resultados, []));
 });
 
 // ---------- F-029, tentativa 2 ----------
@@ -367,16 +515,16 @@ test('F-029 · tentativa 2 · visualizador com a sala vinda da API (com níveis)
       const salvo = organizador.salvo();
       sala = { id: ID_SALA, role: 'viewer', status: 'active', revision: 10 + jogo, plan: salvo.plano, state: salvo.estado };
       assert.ok(sala.plan.niveis && Object.keys(sala.plan.niveis).length === OITO.length, 'o plano da sala leva os níveis');
-      const linhasDoOrganizador = (await conferirPreviaNaTela(organizador, 'organizador, jogo ' + jogo))
-        && linhasNaTela(organizador);
+      await conferirPreviaNaTela(organizador, 'organizador, jogo ' + jogo);
+      const blocosDoOrganizador = blocosNaTela(organizador);
       // mesmo resultado pelo caminho do organizador (Fila, com as vagas) e pela entrada vinda da sala (JSON)
       const daSala = JSON.parse(JSON.stringify(sala));
-      assert.deepEqual(DuplasModelo2.linhasDaPrevia(moduloNovo().previaModelo2(moduloNovo().entradaDaPreviaModelo2(daSala.plan, daSala.state, null))),
-        linhasDoOrganizador, 'jogo ' + jogo + ': entrada vinda da sala = organizador');
+      assert.deepEqual(DuplasModelo2.blocosDaPrevia(moduloNovo().previaModelo2(moduloNovo().entradaDaPreviaModelo2(daSala.plan, daSala.state, null))),
+        blocosDoOrganizador, 'jogo ' + jogo + ': entrada vinda da sala = organizador');
       if (visualizador) visualizador.fechar();
       visualizador = await Sortear.abrir({ semente: 400 + jogo, hash: `?visualizador=${ID_SALA}#visualizador=${TOKEN}`, fetch });
-      await esperarAte(() => visualizador.el('sharedQueue').children.length > 0, { tempoMaximo: 15000, descricao: 'prévia no resumo do visualizador' });
-      assert.deepEqual([...visualizador.el('sharedQueue').children].map(li => li.textContent), linhasDoOrganizador, 'jogo ' + jogo + ': visualizador = organizador');
+      await esperarAte(() => visualizador.el('sharedQueuePreview').children.length > 0, { tempoMaximo: 15000, descricao: 'prévia no resumo do visualizador' });
+      assert.deepEqual(blocosNaCaixa(visualizador.el('sharedQueuePreview')), blocosDoOrganizador, 'jogo ' + jogo + ': visualizador = organizador');
       // nenhum nível nas telas do visualizador (resumo da sala; a parte do organizador fica escondida)
       const visivel = visualizador.el('sharedProgress').textContent;
       assert.ok(!/n[íi]vel/i.test(visivel), 'jogo ' + jogo + ': nenhum nível no resumo do visualizador');
@@ -463,13 +611,13 @@ test('F-029 · tentativa 2 · a tela mostra "Prévia sendo calculada…" logo de
     const tempoDoToque = performance.now() - inicio;
     assert.ok(textoDaFila(s).includes('Próximos times · prévia'), 'título continua');
     assert.ok(textoDaFila(s).includes('Prévia sendo calculada…'), 'indicação enquanto calcula');
-    assert.deepEqual(linhasNaTela(s), [], 'sem times antigos enquanto calcula');
+    assert.deepEqual(blocosNaTela(s), [], 'sem blocos antigos enquanto calcula');
     assert.ok(textoDaFila(s).includes('Pote · quem está há mais tempo sem jogar entra primeiro.'), 'pote aparece na hora');
     // ausência antes de terminar: o cálculo recomeça com o estado novo
     const fora = s.consulta().quadra.length ? s.salvo().plano.participantes.find(p => !s.consulta().quadra.some(id => s.consulta().times[id].includes(p.n))).n : null;
     s.ausentarPorNome(fora);
     const previa = await conferirPreviaNaTela(s, 'depois do toque e da ausência');
-    assert.ok(!previa.times.flat().includes(fora), 'ausente fora da prévia');
+    assert.ok(!nomesQueEntram(previa).includes(fora), 'ausente fora da prévia');
     console.log('  F-029 · tentativa 2 · toque em "Venceu" (trio 12, jsdom), ms: ' + tempoDoToque.toFixed(1));
     assert.deepEqual(s.erros(), []);
   } finally { s.fechar(); }
