@@ -49,6 +49,16 @@ export default function HomePage() {
             <div className="score" id="scoreB">0</div>
             <div className="hint">toque no campo para somar 1</div>
           </div>
+          {/* F-034: prévia do Modelo 2. Preenchida e mostrada só pelo app.js; fica fora dos .panel para o toque nela não somar ponto */}
+          <details className="shared-progress local-preview" id="previaPlacar" hidden>
+            <summary id="previaPlacarTitulo" />
+            <div className="shared-progress-content">
+              <section>
+                <h2 id="previaPlacarSubtitulo" />
+                <div id="previaPlacarConteudo" />
+              </section>
+            </div>
+          </details>
         </main>
 
         <div className="modal-overlay" id="modalOverlay">

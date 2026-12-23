@@ -131,6 +131,48 @@
     }
     saveState();
   }
+
+  // --- F-034: prévia dos próximos times (só Modelo 2), calculada em segundo plano com o sorteio deste aparelho ---
+  const previaEl = document.getElementById('previaPlacar');
+  const previaConteudoEl = document.getElementById('previaPlacarConteudo');
+  const ESPERA_SCRIPTS_MS = 200, MAX_ESPERAS_SCRIPTS = 300;   // até 1 minuto, para internet lenta
+  let esperasDosScripts = 0;
+  function esconderPrevia(){
+    previaEl.hidden = true;
+    previaEl.open = false;
+    previaConteudoEl.textContent = '';
+  }
+  // Sempre lê o sorteio salvo de agora. Uma falha aqui só esconde o painel: nunca interrompe o placar.
+  function atualizarPrevia(){
+    try{
+      if(!readActiveMatch()){ esconderPrevia(); return; }
+      // o navegador pode executar este arquivo antes de fila.js ou duplas-modelo2.js: tenta de novo daqui a pouco
+      if(!window.Fila || !window.DuplasModelo2){
+        if(esperasDosScripts++ < MAX_ESPERAS_SCRIPTS) setTimeout(atualizarPrevia, ESPERA_SCRIPTS_MS);
+        return;
+      }
+      const salvo = JSON.parse(ArmazenamentoLocal.getItem(TRACKER_STORAGE_KEY));
+      const previa = window.Fila.pedirPreviaModelo2(salvo.plano, salvo.estado, atualizarPrevia);
+      if(previa === null){ esconderPrevia(); return; }   // não é Modelo 2
+      desenharPrevia(previa);
+      previaEl.hidden = false;
+    }catch(erro){
+      console.error(erro);
+      esconderPrevia();
+    }
+  }
+  // previa undefined = ainda calculando
+  function desenharPrevia(previa){
+    const textos = window.DuplasModelo2.TEXTOS_DA_PREVIA;
+    document.getElementById('previaPlacarTitulo').textContent = textos.titulo;
+    document.getElementById('previaPlacarSubtitulo').textContent = textos.titulo;
+    previaConteudoEl.textContent = '';
+    const blocos = window.DuplasModelo2.blocosDaPrevia(previa);
+    if(blocos.length) window.Fila.desenharBlocosDaPrevia(previaConteudoEl, blocos);
+    const recado = document.createElement('p');
+    recado.textContent = previa === undefined ? textos.calculando : blocos.length ? textos.aviso : textos.vazia;
+    previaConteudoEl.appendChild(recado);
+  }
   function fmt(s){
     const m = Math.floor(s/60).toString().padStart(2,'0');
     const r = (s%60).toString().padStart(2,'0');
@@ -260,6 +302,7 @@
     rootStyle.setProperty('--team-b', colorA);
     rootStyle.setProperty('--team-b-dim', colorADim);
     saveState();
+    atualizarPrevia();
   });
   document.addEventListener('click', ()=>{
     document.getElementById('swatchesA').classList.remove('open');
@@ -292,6 +335,7 @@
       if(activeMatchKey !== partida.chave){
         overlay.classList.remove('open');
         syncActiveMatch();
+        atualizarPrevia();
         alert('A partida mudou. Confira o placar atualizado antes de encerrar.');
         return;
       }
@@ -324,14 +368,24 @@
       syncActiveMatch();
     }
     resetScore();
+    atualizarPrevia();
   });
 
   ArmazenamentoLocal.subscribe(evento => {
-    if (evento.key === TRACKER_STORAGE_KEY) syncActiveMatch();
+    if (evento.key !== TRACKER_STORAGE_KEY) return;
+    syncActiveMatch();
+    atualizarPrevia();
   });
   ArmazenamentoLocal.ready.then(()=>{
     loadState();
     syncActiveMatch();
+    atualizarPrevia();
+  });
+  // botão Voltar com a página guardada na memória do navegador: o painel volta fechado e atualizado
+  window.addEventListener('pageshow', evento => {
+    if(!evento.persisted) return;
+    previaEl.open = false;
+    atualizarPrevia();
   });
   //Esse trecho abaixo de instalação não sei se funciona no Iphone
   const installBtn = document.getElementById('installBtn');
