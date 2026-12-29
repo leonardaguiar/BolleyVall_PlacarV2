@@ -317,3 +317,26 @@
     70%{transform:scale(1.2);}
     100%{transform:scale(1);}
   }
+
+  /* F-037: página /status (execuções da rotina que mantém o banco ativo) */
+  .status-page{
+    display:block;height:var(--app-h);overflow:auto;
+    padding:24px max(16px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));
+    background:var(--bg);color:var(--ink);font-size:15px;line-height:1.5;
+  }
+  .status-column{max-width:560px;margin:0 auto;display:flex;flex-direction:column;gap:12px;}
+  .status-column h1{margin:0;font-size:24px;}
+  .status-column h2,.status-column p{margin:0;}
+  .status-card{
+    display:flex;flex-direction:column;gap:6px;
+    padding:16px;border:1px solid var(--line);border-radius:14px;background:var(--court);
+  }
+  .status-situation{font-size:20px;line-height:1.3;font-weight:700;text-transform:uppercase;}
+  .status-ok .status-situation{color:#8FE0A8;}
+  .status-missing .status-situation{color:#F2A93B;}
+  .status-down .status-situation{color:#E5484D;}
+  .status-last-run{font-weight:600;}
+  .status-dim{color:var(--ink-dim);font-size:14px;}
+  .status-day-top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-weight:600;}
+  .status-day-title{font-size:16px;}
+  .status-day-missing{color:#F2A93B;}
