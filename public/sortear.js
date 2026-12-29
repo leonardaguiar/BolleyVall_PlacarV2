@@ -1,6 +1,6 @@
 (function(){
   const $ = id => document.getElementById(id);
-  const mixed = $('mixed'), trio = $('trio'), fixed = $('fixed'), dynamic = $('dynamic'), dynamicModel2 = $('dynamicModel2');
+  const mixed = $('mixed'), formato = $('formato');
   let lines = [];
   let currentPlan = null;   // dados estruturados do sorteio, usados pelo acompanhamento (fila.js)
   let sharedViewerContext = null;
@@ -13,29 +13,39 @@
   let sharedSnapshotSending = false;
 
   // ---------- interface ----------
+  // O combo "Formato" é a única fonte do formato do sorteio; o valor da opção é o tipo interno.
+  function lerFormato(){
+    const tipo = formato.value, opcao = formato.selectedOptions[0];
+    const trio = tipo.startsWith('trio-'), fixo = tipo === 'dupla-fixa' || tipo === 'trio-fixo';
+    return {
+      tipo: tipo,
+      nome: opcao.textContent,
+      explicacao: opcao.dataset.explicacao,
+      trio: trio,
+      fixo: fixo,
+      trioRotativo: trio && !fixo,               // com fila pronta ou montado na hora
+      modelo2: tipo.endsWith('-modelo2')         // montado na hora
+    };
+  }
+
+  // formato correspondente a um formulário salvo (os campos salvos não mudaram)
+  function formatoDoFormulario(formulario){
+    if(formulario.trio){
+      return { rotativo:'trio-rotativo', 'rotativo-modelo2':'trio-rotativo-modelo2' }[formulario.modoTrio] || 'trio-fixo';
+    }
+    if(formulario.duplaModelo2 === true) return 'dupla-dinamica-modelo2';
+    return formulario.fixa ? 'dupla-fixa' : 'dupla-dinamica';
+  }
+
   function syncUI(){
-    fixed.disabled = dynamic.disabled = dynamicModel2.disabled = trio.checked;
-    $('modeRow').classList.toggle('off', trio.checked);
-    $('trioModeBox').hidden = !trio.checked;
-    const modoTrio = document.querySelector('input[name="trioMode"]:checked').value;
-    const rotativo = trio.checked && modoTrio !== 'fixed';
-    const modelo2 = trio.checked ? modoTrio === 'rotativo-modelo2' : dynamicModel2.checked;
-    $('rounds').disabled = rotativo || modelo2;
-    $('rounds').parentElement.classList.toggle('off', rotativo || modelo2);
+    const f = lerFormato();
+    $('formatoExplicacao').textContent = f.explicacao;
+    $('rounds').disabled = f.trioRotativo || f.modelo2;
+    $('rounds').parentElement.classList.toggle('off', f.trioRotativo || f.modelo2);
     atualizarPessoasEControles();
   }
-  function atualizarModeloDupla(){
-    if(dynamicModel2.checked){fixed.checked=false;dynamic.checked=false;}
-    else if(!fixed.checked&&!dynamic.checked) dynamic.checked=true;
-    syncUI();
-  }
-  // fixa/dinâmica se comportam como opção única
-  fixed.addEventListener('change', ()=>{ dynamic.checked = !fixed.checked; dynamicModel2.checked=false; syncUI(); });
-  dynamic.addEventListener('change', ()=>{ fixed.checked = !dynamic.checked; dynamicModel2.checked=false; syncUI(); });
-  dynamicModel2.addEventListener('change', atualizarModeloDupla);
+  formato.addEventListener('change', syncUI);
   mixed.addEventListener('change', syncUI);
-  trio.addEventListener('change', syncUI);
-  document.querySelectorAll('input[name="trioMode"]').forEach(el=>el.addEventListener('change', syncUI));
 
   // ---------- lista de jogadores (nome, gênero e nível) ----------
   let jogadores = [];   // [{ n: nome, g: 'M' | 'F' | null, nv: 1 | 2 | 3 }]
@@ -150,16 +160,14 @@
     return jogadores.length;
   }
   function atualizarPessoasEControles(){
-    const modoTrio = document.querySelector('input[name="trioMode"]:checked').value;
-    const rotativo = trio.checked && modoTrio !== 'fixed';
-    const modelo2 = trio.checked ? modoTrio === 'rotativo-modelo2' : dynamicModel2.checked;
+    const { trio, trioRotativo, modelo2 } = lerFormato();
     const n = lerQuantidadeJogadores();
     const info = $('comboCount');
-    if((rotativo || modelo2) && n >= (trio.checked?3:2)){
-      const k=trio.checked?3:2;
+    const k = trio ? 3 : 2;
+    if((trioRotativo || modelo2) && n >= k){
       const total = k===3 ? n*(n-1)*(n-2)/6 : (modelo2 && mixed.checked ? DuplasModelo2.totalDeDuplas(jogadores,true) : n*(n-1)/2);
       const unidade=k===3?'trios':(modelo2 && mixed.checked ? 'duplas mistas' : 'duplas');
-      info.textContent = total.toLocaleString('pt-BR')+' '+unidade+' possíveis'+(modelo2 ? (total>2000?'; o Modelo 2 permite até 2.000 composições.':'; a fila do Modelo 2 é formada durante os jogos.') : k===3&&n%3 ? '; as próximas equipes serão sorteadas durante os jogos.' : '.');
+      info.textContent = total.toLocaleString('pt-BR')+' '+unidade+' possíveis'+(modelo2 ? (total>2000?'; este formato permite até 2.000 composições.':'; os times são montados na hora, durante os jogos.') : k===3&&n%3 ? '; as próximas equipes serão sorteadas durante os jogos.' : '.');
       info.hidden = false;
     }else info.hidden = true;
   }
@@ -512,11 +520,10 @@
   // ---------- resultado ----------
   function build(){
     const P = getPlayers();
-    const isTrio = trio.checked, k = isTrio ? 3 : 2;
-    const modoTrio = document.querySelector('input[name="trioMode"]:checked').value;
-    const isRotativo = isTrio && modoTrio !== 'fixed';
-    const isModelo2 = isTrio ? modoTrio === 'rotativo-modelo2' : dynamicModel2.checked;
-    const isFixed = isTrio ? !isRotativo : fixed.checked, isMixed = mixed.checked;
+    const escolhido = lerFormato();
+    const isTrio = escolhido.trio, k = isTrio ? 3 : 2;
+    const isRotativo = escolhido.trioRotativo, isModelo2 = escolhido.modelo2, isFixed = escolhido.fixo;
+    const isMixed = mixed.checked;
     const unit = isTrio ? 'Trio' : 'Dupla';
     const nomes = time => time.map(p => p.n);
     const plano = { unit: unit, tamanho: k, fases: [], participantes: P.map(p=>({n:p.n,g:p.g})), niveis: lerNiveis() };
@@ -551,14 +558,14 @@
     }
     if(isModelo2){
       const total=k===3?P.length*(P.length-1)*(P.length-2)/6:DuplasModelo2.totalDeDuplas(P,isMixed);
-      if(total>2000) throw new Error('O Modelo 2 permite até 2.000 composições possíveis. Reduza a quantidade de jogadores para continuar.');
+      if(total>2000) throw new Error('Este formato permite até 2.000 composições possíveis. Reduza a quantidade de jogadores para continuar.');
       if(!isTrio && isMixed && (P.filter(p=>p.g==='M').length<2 || P.filter(p=>p.g==='F').length<2)){
-        throw new Error('Na Dupla Modelo 2 com misto, as duplas são sempre mistas: informe pelo menos 2 homens e 2 mulheres.');
+        throw new Error('Na Dupla montada na hora com misto, as duplas são sempre mistas: informe pelo menos 2 homens e 2 mulheres.');
       }
     }
     plano.configuracao={
-      tipo:isModelo2?(isTrio?'trio-rotativo-modelo2':'dupla-dinamica-modelo2'):isRotativo?'trio-rotativo':isTrio?'trio-fixo':fixed.checked?'dupla-fixa':R?'dupla-rodadas':'dupla-dinamica',
-      tipoTrioOriginal:isRotativo?(isModelo2?'trio-rotativo-modelo2':'trio-rotativo'):isTrio?'trio-fixo':null,
+      tipo:escolhido.tipo==='dupla-dinamica'&&R?'dupla-rodadas':escolhido.tipo,
+      tipoTrioOriginal:isTrio?escolhido.tipo:null,
       misto:isMixed, cap:cap,
       // "Vencedor permanece por mais uma partida": a cada novo sorteio começa marcada; muda no cartão da quadra
       vencedorPermanece:true,
@@ -568,10 +575,9 @@
 
     const nm = t => t.map(p=>typeof p==='string' ? p : p.n).join(' + ');
     const VS = '\u00A0'.repeat(10)+'vs.';
-    const modo = isModelo2 ? (isTrio?'Trio rotativo Modelo 2':'Dupla rotativa Modelo 2') : isRotativo ? 'Trio rotativo' : isTrio ? 'Trio (fixo)' : fixed.checked ? 'Dupla fixa' : 'Dupla rotativa';
     const L = [
       ['title','Sorteio de times'],
-      ['m','Filtros: '+modo+' | Priorizar misto: '+(isMixed ? 'sim' : 'não')+' | '+P.length+' jogadores'+(R ? ' | Rodadas: '+R : '') +(cap ? ' | Máx. de homens por time: '+cap.N+(cap.exact ? ' (exato)' : ' (até o máximo)') : '')]
+      ['m','Filtros: '+escolhido.nome+' | Priorizar misto: '+(isMixed ? 'sim' : 'não')+' | '+P.length+' jogadores'+(R ? ' | Rodadas: '+R : '') +(cap ? ' | Máx. de homens por time: '+cap.N+(cap.exact ? ' (exato)' : ' (até o máximo)') : '')]
     ];
 
     if(capNote) L.push(['m',capNote]);
@@ -1295,10 +1301,11 @@
     // ---------- limite de homens por time: sugestão automática e aviso ----------
   let maxTouched = false;
   function updateMaxUI(){
-    const show = mixed.checked && (trio.checked || fixed.checked);
+    const { trio, fixo } = lerFormato();
+    const show = mixed.checked && (trio || fixo);
     $('maxBox').hidden = !show;
     if(!show) return;
-    const k = trio.checked ? 3 : 2;
+    const k = trio ? 3 : 2;
     const m = jogadores.filter(p=>p.g==='M').length, f = jogadores.filter(p=>p.g==='F').length;
     const mx = $('maxM');
     mx.max = k;
@@ -1316,18 +1323,20 @@
   }
   $('maxM').addEventListener('input', ()=>{ maxTouched = true; updateMaxUI(); });
   $('maxMode').addEventListener('change', updateMaxUI);
-  [mixed,trio,fixed,dynamic,dynamicModel2].forEach(el=> el.addEventListener('change', updateMaxUI));
+  [mixed,formato].forEach(el=> el.addEventListener('change', updateMaxUI));
   updateMaxUI();
   renderizarJogadores();
 
     // guarda o que está preenchido na tela (vai junto do sorteio, no link e no salvamento)
+  // trio, modoTrio, fixa e duplaModelo2 são o formato no jeito que os sorteios, links e salas já guardavam
   function lerFormulario(){
+    const { tipo, trio, modelo2 } = lerFormato();
     return {
       misto: mixed.checked,
-      trio: trio.checked,
-      modoTrio: document.querySelector('input[name="trioMode"]:checked').value,
-      fixa: fixed.checked,
-      duplaModelo2: dynamicModel2.checked,
+      trio: trio,
+      modoTrio: { 'trio-rotativo':'rotativo', 'trio-rotativo-modelo2':'rotativo-modelo2' }[tipo] || 'fixed',
+      fixa: tipo === 'dupla-fixa',
+      duplaModelo2: !trio && modelo2,
       rodadas: $('rounds').value,
       maxHomens: $('maxM').value,
       regraMax: $('maxMode').value,
@@ -1342,12 +1351,7 @@
   function aplicarFormulario(formulario){
     if(!formulario) return;
     mixed.checked = formulario.misto;
-    trio.checked = formulario.trio;
-    const modoTrio = ['rotativo','rotativo-modelo2'].includes(formulario.modoTrio) ? formulario.modoTrio : 'fixed';
-    document.querySelector('input[name="trioMode"][value="'+modoTrio+'"]').checked = true;
-    fixed.checked = formulario.fixa;
-    dynamicModel2.checked = formulario.duplaModelo2 === true;
-    dynamic.checked = !formulario.fixa && !dynamicModel2.checked;
+    formato.value = formatoDoFormulario(formulario);
     $('rounds').value = formulario.rodadas;
     jogadores = [];
     if(Array.isArray(formulario.jogadores)){

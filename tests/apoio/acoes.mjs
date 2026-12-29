@@ -54,20 +54,18 @@ export class Sortear {
     return [...this.doc.querySelectorAll('#playerList .jogador .nome')].map(el => el.textContent);
   }
 
+  // escolhe o formato no combo da tela
   definirModo(modo) {
-    const trio = modo.startsWith('trio');
-    this.marcar(this.el('trio'), trio);
-    if (trio) {
-      const valor = { 'trio-fixo': 'fixed', 'trio-rotativo': 'rotativo', 'trio-modelo2': 'rotativo-modelo2' }[modo];
-      const radio = this.doc.querySelector('input[name="trioMode"][value="' + valor + '"]');
-      if (!radio.checked) { radio.checked = true; radio.dispatchEvent(new this.win.Event('change', { bubbles: true })); }
-    } else if (modo === 'dupla-fixa') {
-      this.marcar(this.el('dynamicModel2'), false); this.marcar(this.el('fixed'), true);
-    } else if (modo === 'dupla-dinamica') {
-      this.marcar(this.el('dynamicModel2'), false); this.marcar(this.el('dynamic'), true);
-    } else if (modo === 'dupla-modelo2') {
-      this.marcar(this.el('dynamicModel2'), true);
-    } else throw new Error('Modo desconhecido: ' + modo);
+    const valor = { 'dupla-modelo2': 'dupla-dinamica-modelo2', 'trio-modelo2': 'trio-rotativo-modelo2' }[modo] || modo;
+    this.escolherFormato(valor);
+  }
+
+  escolherFormato(valor) {
+    const combo = this.el('formato');
+    if (![...combo.options].some(opcao => opcao.value === valor)) throw new Error('Formato desconhecido: ' + valor);
+    if (combo.value === valor) return;
+    combo.value = valor;
+    combo.dispatchEvent(new this.win.Event('change', { bubbles: true }));
   }
 
   // config: { pessoas: [...], colar?: texto, modo, misto, rodadas, maxHomens ('' = sem limite; undefined = sugestão da tela),

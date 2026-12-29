@@ -38,7 +38,6 @@
   input[type=checkbox]{width:22px;height:22px;accent-color:var(--accent);flex:0 0 auto;}
   input[type=radio]{width:22px;height:22px;accent-color:var(--accent);flex:0 0 auto;}
   input:disabled{cursor:not-allowed;}
-  .row{display:flex;gap:18px;flex-wrap:wrap;}
   .off{opacity:.4;}
   textarea{
     width:100%;min-height:130px;resize:vertical;
@@ -74,6 +73,12 @@
   .field select{
     background:var(--bg);color:var(--ink);border:1px solid var(--line);
     border-radius:8px;padding:8px;font-size:15px;font-family:inherit;
+  }
+  .campo-formato{margin:4px 0 8px;}
+  .campo-formato label{display:block;margin-bottom:6px;font-size:15px;}
+  .campo-formato select{
+    width:100%;background:var(--bg);color:var(--ink);border:1px solid var(--line);
+    border-radius:10px;padding:12px;font-size:16px;font-family:inherit;
   }
 
   .linha{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;}
@@ -200,20 +205,24 @@
 
   <section class="card" id="sortOptionsCard">
     <h2>Opções</h2>
+    <div class="campo-formato">
+      <label for="formato">Formato</label>
+      <!-- value = tipo interno (plano.configuracao.tipo). autocomplete="off": ao recarregar, o navegador não repõe uma escolha antiga -->
+      <select id="formato" aria-describedby="formatoExplicacao" autocomplete="off">
+        <optgroup label="Dupla">
+          <option value="dupla-fixa" data-explicacao="Mesmo parceiro o tempo todo">Dupla fixa</option>
+          <option value="dupla-dinamica" data-explicacao="Parceiros variam; a ordem já sai no sorteio" selected>Dupla com fila pronta</option>
+          <option value="dupla-dinamica-modelo2" data-explicacao="Quem espera há mais tempo entra primeiro">Dupla montada na hora</option>
+        </optgroup>
+        <optgroup label="Trio">
+          <option value="trio-fixo" data-explicacao="Mesmo trio o tempo todo">Trio fixo</option>
+          <option value="trio-rotativo" data-explicacao="Trios variam a cada jogo">Trio com fila pronta</option>
+          <option value="trio-rotativo-modelo2" data-explicacao="Quem espera há mais tempo entra primeiro">Trio montado na hora</option>
+        </optgroup>
+      </select>
+      <p class="small" id="formatoExplicacao"></p>
+    </div>
     <label class="chk"><input type="checkbox" id="mixed"> Priorizar misto</label>
-    <label class="chk"><input type="checkbox" id="trio"> Trio (desmarcado = dupla)</label>
-    <div id="trioModeBox" hidden>
-      <div class="row">
-        <label class="chk"><input type="radio" name="trioMode" value="fixed" checked> Trio fixo</label>
-        <label class="chk"><input type="radio" name="trioMode" value="rotativo"> Trio rotativo · Modelo 1</label>
-        <label class="chk"><input type="radio" name="trioMode" value="rotativo-modelo2"> Trio rotativo · Modelo 2</label>
-      </div>
-    </div>
-    <div class="row" id="modeRow">
-      <label class="chk"><input type="checkbox" id="fixed"> Dupla fixa</label>
-      <label class="chk"><input type="checkbox" id="dynamic" checked> Dupla rotativa</label>
-      <label class="chk"><input type="checkbox" id="dynamicModel2"> Dupla rotativa · Modelo 2</label>
-    </div>
     <div class="field">
       <label for="rounds">Rodadas (opcional)</label>
       <input type="number" id="rounds" min="1" max="30" inputmode="numeric" placeholder="1 a 30">

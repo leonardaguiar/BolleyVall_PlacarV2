@@ -530,7 +530,7 @@ const Fila = (function () {
     dadosDaFase().modelo2=modelo;
     if(!linhasDoSorteio.some(linha=>linha[0]==='model2-header')) return;
     const config=plano.configuracao;
-    const modo=modelo.tamanho===3?'Trio rotativo Modelo 2':'Dupla rotativa Modelo 2';
+    const modo=modelo.tamanho===3?'Trio montado na hora':'Dupla montada na hora';
     const linhas=[
       ['title','Sorteio de times'],
       ['m','Filtros: '+modo+' | Priorizar misto: '+(modelo.misto?'sim':'não')+' | '+participantes.length+' jogadores'+(modelo.tamanho===3&&modelo.cap?' | Máx. de homens por time: '+modelo.cap.N+(modelo.cap.exact?' (exato)':' (até o máximo)'):'')],
@@ -751,7 +751,7 @@ const Fila = (function () {
     if(plano.configuracao.tipo==='dupla-dinamica'){
       const duplas=gerarCombinacoes(ativos(),2).map(t=>t.map(p=>p.n));
       if(duplas.length<2){plano.fases.splice(indiceAtual+1);estado.fases.splice(indiceAtual+1);return;}
-      const faseNova={titulo:'Dupla rotativa',modo:'fila',times:duplas,dinamico:true,rotativo:null};
+      const faseNova={titulo:'Dupla com fila pronta',modo:'fila',times:duplas,dinamico:true,rotativo:null};
       plano.fases.splice(indiceAtual+1,plano.fases.length,faseNova);
       estado.fases.splice(indiceAtual+1,estado.fases.length-indiceAtual-1,criarEstadoDaFase(faseNova));
       return;
@@ -762,7 +762,7 @@ const Fila = (function () {
       const times=completo?gerarCombinacoes(jogadores,3).map(t=>t.map(p=>p.n)):
         (escolherEquipesAoVivo(faseAtual(),2,[],3)?.equipes||[]).map(t=>t.map(p=>p.n));
       if(times.length<2){plano.fases.splice(indiceAtual+1);estado.fases.splice(indiceAtual+1);return;}
-      const faseNova={titulo:'Trio rotativo',modo:'fila',times:times,dinamico:true,rotativo:{modo:completo?'completo':'reservas',jogadores:jogadores.map(p=>({...p})),misto:plano.configuracao.misto,cap:plano.configuracao.cap,permanencia:jogadores.length===6?false:plano.configuracao.permanencia,combinacoesCompletas:completo,totalCombinacoes:total}};
+      const faseNova={titulo:'Trio com fila pronta',modo:'fila',times:times,dinamico:true,rotativo:{modo:completo?'completo':'reservas',jogadores:jogadores.map(p=>({...p})),misto:plano.configuracao.misto,cap:plano.configuracao.cap,permanencia:jogadores.length===6?false:plano.configuracao.permanencia,combinacoesCompletas:completo,totalCombinacoes:total}};
       plano.fases.splice(indiceAtual+1,plano.fases.length,faseNova);
       estado.fases.splice(indiceAtual+1,estado.fases.length-indiceAtual-1,criarEstadoDaFase(faseNova));
       return;
@@ -2232,7 +2232,7 @@ const Fila = (function () {
     const fase = faseAtual();
     const configRotativa=dadosDaFase().rotativo;
     if(fase.modelo2){
-      caixa.appendChild(criar('div','small','Modelo 2 · a fila é formada durante os jogos, priorizando quem está há mais tempo sem jogar.'));
+      caixa.appendChild(criar('div','small','Montado na hora · a fila é formada durante os jogos, priorizando quem está há mais tempo sem jogar.'));
       // F-028: não há times preparados; o próximo time é montado no fim da partida
       renderizarPreviaModelo2(caixa);
     }

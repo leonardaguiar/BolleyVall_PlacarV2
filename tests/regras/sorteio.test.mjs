@@ -146,7 +146,7 @@ test('Trio rotativo Modelo 1, 24 pessoas: acima de 2.000 trios é recusado', () 
 test('Trio Modelo 2, 24 pessoas: acima de 2.000 composições é recusado', () =>
   comSortear(async s => {
     const r = await s.sortear({ modo: 'trio-modelo2', pessoas: muitas(24) });
-    assert.match(r.erro, /^O Modelo 2 permite até 2\.000 composições possíveis/);
+    assert.match(r.erro, /^Este formato permite até 2\.000 composições possíveis/);
   }));
 
 for (const [modo, n] of [['dupla-modelo2', 9], ['trio-modelo2', 10]]) {

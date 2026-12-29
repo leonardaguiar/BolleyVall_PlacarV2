@@ -29,8 +29,8 @@ export function opcoesDaSimulacao() {
 
 const NOMES = ['Ana', 'Bia', 'Caio', 'Duda', 'Eva', 'Fabi', 'Gil', 'Hugo', 'Iara', 'João', 'Kika', 'Léo', 'Malu', 'Nina', 'Otto', 'Paula'];
 const NOMES_EXTRAS = ['Rafa', 'Sara', 'Téo', 'Úrsula', 'Vítor', 'Wanda', 'Xande', 'Yara', 'Zeca'];
-const ERROS_DE_SORTEIO_PREVISTOS = ['No sorteio misto', 'Informe pelo menos', 'Na Dupla Modelo 2 com misto', 'Não foi possível',
-  'Com máximo de', 'As regras de misto', 'Com os filtros atuais', 'O Modelo 2 permite até 2.000', 'Este sorteio teria'];
+const ERROS_DE_SORTEIO_PREVISTOS = ['No sorteio misto', 'Informe pelo menos', 'Na Dupla montada na hora com misto', 'Não foi possível',
+  'Com máximo de', 'As regras de misto', 'Com os filtros atuais', 'Este formato permite até 2.000', 'Este sorteio teria'];
 
 // ---------- configuração sorteada ----------
 function sortearConfiguracao(sorte) {
@@ -69,7 +69,7 @@ function recusaObrigatoria(config) {
   const homens = pessoas.filter(p => p.g === 'M').length, mulheres = pessoas.filter(p => p.g === 'F').length;
   if (config.misto && (!homens || !mulheres)) return 'No sorteio misto';
   if (pessoas.length < 2 * k) return 'Informe pelo menos';
-  if (config.modo === 'dupla-modelo2' && config.misto && (homens < 2 || mulheres < 2)) return 'Na Dupla Modelo 2 com misto';
+  if (config.modo === 'dupla-modelo2' && config.misto && (homens < 2 || mulheres < 2)) return 'Na Dupla montada na hora com misto';
   return null;
 }
 
